@@ -644,3 +644,17 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .script-source { display: block; color: var(--muted); font-size: 11px; margin-top: 8px; }
 .toggle-row-card { justify-content: space-between; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fbfafc; }
 .toggle-row-card .toggle-switch { margin-inline-start: 0; }
+
+/* ---- Users list: actions stay inside the card ---- */
+.user-row { flex-wrap: wrap; }
+.user-row-actions { flex-basis: 100%; justify-content: flex-end; margin-top: 2px; }
+.user-row .telegram-row { margin-top: 8px; }
+.telegram-row { flex-wrap: wrap; }
+.telegram-row input { flex: 1 1 180px; max-width: 260px; }
+.users-filter-row { margin-bottom: 10px; }
+.notify-grid { margin-bottom: 4px; }
+@media (max-width: 680px) {
+  .user-row-actions { flex-basis: 100%; justify-content: flex-start; padding-inline-start: 0; }
+  .telegram-row input { max-width: none; }
+  .telegram-row .button { flex: 1; }
+}

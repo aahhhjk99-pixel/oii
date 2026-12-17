@@ -181,6 +181,15 @@ async function readReviewsFromAppsScript(options: { forceRefresh?: boolean } = {
   return refresh;
 }
 
+/** Keeps the Google Sheets snapshot hot so page requests never wait on an Apps Script cold start. */
+export function startReviewCacheWarmup() {
+  if (!appConfiguration.sheetsReadConfigured) return;
+  const warm = () => { readReviewsFromAppsScript().catch(() => undefined); };
+  warm();
+  const timer = setInterval(warm, 60_000);
+  timer.unref?.();
+}
+
 interface SheetsWriteGateStatus {
   sheetsSupabaseWriteEnabled: boolean;
   sheetsAppsScriptWriteEnabled: boolean | null;
@@ -1603,7 +1612,7 @@ async function buildCallQueueItems(): Promise<Array<Record<string, any>>> {
     const assignments: Array<{ ticket_number: string; assigned_to: string; updated_at: string }> = [];
     const priorities = new Map<string, string>();
     let assignmentError: unknown = null;
-    for (const chunk of chunks) {
+    const chunkResults = await Promise.all(chunks.map(async (chunk) => {
       const [{ data: attemptRows, error: attemptsError }, { data: assignmentRows, error: assignError }] = await Promise.all([
         admin.from('call_attempts')
           .select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by')
@@ -1611,10 +1620,13 @@ async function buildCallQueueItems(): Promise<Array<Record<string, any>>> {
         admin.from('review_assignments').select('ticket_number,assigned_to,updated_at').in('ticket_number', chunk).limit(1000),
       ]);
       const { data: priorityRows } = await admin.from('ticket_priorities').select('ticket_number,priority').in('ticket_number', chunk).limit(1000);
-      for (const row of priorityRows || []) priorities.set(String(row.ticket_number), String(row.priority));
-      if (attemptsError || assignError) { assignmentError = attemptsError || assignError; break; }
-      attempts.push(...(attemptRows || []));
-      assignments.push(...(assignmentRows || []));
+      return { attemptRows: attemptRows || [], assignmentRows: assignmentRows || [], priorityRows: priorityRows || [], error: attemptsError || assignError };
+    }));
+    for (const result of chunkResults) {
+      for (const row of result.priorityRows) priorities.set(String(row.ticket_number), String(row.priority));
+      if (result.error) { assignmentError = result.error; break; }
+      attempts.push(...result.attemptRows);
+      assignments.push(...result.assignmentRows);
     }
     if (assignmentError) throw new Error('calls_unavailable');
     const names = await userNames([

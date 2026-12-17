@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { apiRouter, runNotificationArchive, runNotificationSweep } from './routes';
+import { apiRouter, runNotificationArchive, runNotificationSweep, startReviewCacheWarmup } from './routes';
 
 const app = express();
 const httpServer = createHttpServer(app);
@@ -96,6 +96,7 @@ if (isProduction) {
   app.use(vite.middlewares);
 }
 
+startReviewCacheWarmup();
 httpServer.listen(port, '0.0.0.0', () => {
   console.log(`Nawras web listening on 0.0.0.0:${port}`);
 });

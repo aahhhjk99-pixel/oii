@@ -3,7 +3,7 @@ import { apiFetch } from '../lib/api';
 import { PERMISSIONS } from '../domain/permissions';
 import type { SystemRole } from '../domain/types';
 import { LoadingState, Notice } from './ui';
-import { ToggleSwitch } from '../pages/AccessPage';
+import { ToggleSwitch } from './ToggleSwitch';
 
 interface Group { groupId: string; name: string; description?: string | null; permissions: string[]; isActive: boolean; memberCount: number }
 interface Overview { groups: Group[]; memberships: Record<string, string[]>; overrides: Record<string, Record<string, boolean>> }

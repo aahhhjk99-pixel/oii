@@ -25,10 +25,16 @@ export async function apiFetch<T>(
   if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
 
   let response: Response;
+  const controller = new AbortController();
+  const timeoutMs = Number((init as RequestInit & { timeoutMs?: number }).timeoutMs) || 45_000;
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    response = await fetch(path, { ...init, headers, credentials: 'same-origin' });
-  } catch {
+    response = await fetch(path, { ...init, headers, credentials: 'same-origin', signal: init.signal ?? controller.signal });
+  } catch (reason) {
+    if (controller.signal.aborted) throw new ApiError('الخادم تأخر في الرد؛ أعد المحاولة بعد ثوانٍ.', 408, 'timeout');
     throw new ApiError('تعذر الاتصال بالخادم حالياً.', 0, 'network_error');
+  } finally {
+    window.clearTimeout(timer);
   }
 
   const body = await response.json().catch(() => ({})) as ApiErrorPayload & Record<string, unknown>;

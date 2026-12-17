@@ -1,3 +1,4 @@
+import { ToggleSwitch } from './ToggleSwitch';
 export const NOTIFICATION_TYPE_OPTIONS: Array<{ type: string; label: string }> = [
   { type: 'new_review', label: 'تقييم سلبي جديد' },
   { type: 'followup_overdue', label: 'تجاوز مهلة 24 ساعة' },
@@ -18,14 +19,14 @@ export const NOTIFICATION_TYPE_OPTIONS: Array<{ type: string; label: string }> =
 
 export function NotificationTypesPicker({ muted, disabled, onChange }: { muted: string[]; disabled?: boolean; onChange: (next: string[]) => void }) {
   return (
-    <div className="column-permission-grid">
+    <div className="perm-rows perm-rows-modal notify-grid">
       {NOTIFICATION_TYPE_OPTIONS.map((item) => {
         const enabled = !muted.includes(item.type);
         return (
-          <label className="column-permission-item" key={item.type}>
-            <input type="checkbox" checked={enabled} disabled={disabled} onChange={(event) => onChange(event.target.checked ? muted.filter((type) => type !== item.type) : [...muted, item.type])} />
-            <span><strong>{item.label}</strong></span>
-          </label>
+          <div className={`perm-row ${enabled ? 'perm-row-on' : ''}`} key={item.type} onClick={() => { if (!disabled) onChange(enabled ? [...muted, item.type] : muted.filter((type) => type !== item.type)); }}>
+            <span className="perm-row-text"><strong>{item.label}</strong><small>{enabled ? 'يصل إشعار' : 'مكتوم'}</small></span>
+            <ToggleSwitch checked={enabled} disabled={disabled} onChange={(value) => onChange(value ? muted.filter((type) => type !== item.type) : [...muted, item.type])} label={item.label} />
+          </div>
         );
       })}
     </div>

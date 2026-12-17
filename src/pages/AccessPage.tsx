@@ -4,22 +4,13 @@ import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel } from 
 import { useAuth } from '../contexts/AuthContext';
 import { apiFetch } from '../lib/api';
 import { PERMISSIONS, type PermissionDef } from '../domain/permissions';
+import { ToggleSwitch } from '../components/ToggleSwitch';
+export { ToggleSwitch };
 
 interface Group { groupId: string; name: string; description?: string | null; permissions: string[]; isActive: boolean; memberCount: number }
 interface Overview { groups: Group[]; disabledFeatures: string[] }
 
 const sections = [...new Set(PERMISSIONS.map((item) => item.section))];
-
-export function ToggleSwitch({ checked, onChange, disabled, label }: { checked: boolean; onChange: (value: boolean) => void; disabled?: boolean; label?: string }) {
-  return (
-    <button
-      type="button" role="switch" aria-checked={checked} aria-label={label}
-      disabled={disabled}
-      className={`toggle-switch ${checked ? 'toggle-on' : ''}`}
-      onClick={(event) => { event.preventDefault(); event.stopPropagation(); onChange(!checked); }}
-    ><span /></button>
-  );
-}
 
 function PermissionPicker({ selected, onToggle, onSet }: { selected: Set<string>; onToggle: (key: string) => void; onSet: (keys: string[], value: boolean) => void }) {
   const [query, setQuery] = useState('');

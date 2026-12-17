@@ -4,6 +4,7 @@ import { LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../compon
 import { useAuth } from '../contexts/AuthContext';
 import { apiFetch } from '../lib/api';
 import { NotificationTypesPicker } from '../components/NotificationTypes';
+import { ToggleSwitch } from '../components/ToggleSwitch';
 
 interface PrefsResponse { mutedTypes: string[]; telegramEnabled: boolean; telegramLinked: boolean; telegramConfigured: boolean; }
 
@@ -56,7 +57,7 @@ export function PreferencesPage() {
           <Panel title="إشعارات تيليجرام" subtitle="تنبيهات فورية على تليفونك.">
             <div className="setting-status-row"><span className="setting-status-icon setting-purple"><Bell size={20} /></span><div><strong>حالة الربط</strong><small>يربط مدير النظام حسابك بتيليجرام عبر معرّف الدردشة.</small></div><StatusBadge value={prefs.telegramLinked ? 'مرتبط' : 'غير مرتبط'} /></div>
             <div className="setting-status-row"><span className="setting-status-icon setting-locked"><ShieldCheck size={20} /></span><div><strong>خدمة البوت على الخادم</strong><small>تتطلب رمز بوت تيليجرام.</small></div><StatusBadge value={prefs.telegramConfigured ? 'مفعّلة' : 'غير مهيأة'} /></div>
-            <label className="toggle-row"><input type="checkbox" checked={prefs.telegramEnabled} disabled={busy} onChange={(event) => void save({ telegramEnabled: event.target.checked })} /> <span>إرسال الإشعارات إلى تيليجرام أيضاً</span></label>
+            <div className="toggle-row toggle-row-card"><ToggleSwitch checked={prefs.telegramEnabled} disabled={busy} onChange={(value) => void save({ telegramEnabled: value })} label="إرسال الإشعارات إلى تيليجرام" /><span>إرسال الإشعارات إلى تيليجرام أيضاً</span></div>
             <div className="form-actions"><button className="button button-outline" disabled={testBusy || !prefs.telegramLinked} onClick={() => void testTelegram()}><Send size={15} /> {testBusy ? 'جاري الإرسال…' : 'إرسال رسالة اختبار'}</button></div>
           </Panel>
         </div>

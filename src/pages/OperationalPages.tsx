@@ -15,7 +15,7 @@ import { PrioritySelect } from '../components/PrioritySelect';
 import { exportXlsx, printPage } from '../lib/export';
 import { can } from '../lib/access';
 import { AccountEditModal } from '../components/AccountEditModal';
-import { ToggleSwitch } from './AccessPage';
+import { ToggleSwitch } from '../components/ToggleSwitch';
 import { UserAccessModal } from '../components/UserAccessModal';
 
 const roleLabels: Record<SystemRole, string> = {
@@ -33,15 +33,23 @@ function useRefreshable<T>(path: string, accessToken?: string) {
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const silentRef = useRef(false);
+  const retriesRef = useRef(0);
   const refresh = useCallback((silent = false) => { silentRef.current = silent; setRevision((value) => value + 1); }, []);
   useEffect(() => {
     let active = true;
     if (!silentRef.current) setLoading(true);
+    let retryTimer: number | undefined;
     void apiFetch<T>(path, accessToken)
-      .then((result) => { if (active) { setData(result); setError(null); } })
-      .catch((reason) => { if (active) { setData(null); setError(reason instanceof ApiError ? reason : new ApiError('تعذر تحميل البيانات.', 0)); } })
+      .then((result) => { if (active) { retriesRef.current = 0; setData(result); setError(null); } })
+      .catch((reason) => {
+        if (!active) return;
+        const apiError = reason instanceof ApiError ? reason : new ApiError('تعذر تحميل البيانات.', 0);
+        setData(null); setError(apiError);
+        const transient = apiError.code === 'timeout' || apiError.status === 503 || apiError.status === 0;
+        if (transient && retriesRef.current < 3) retryTimer = window.setTimeout(() => { if (active) { retriesRef.current += 1; setRevision((value) => value + 1); } }, 5_000);
+      })
       .finally(() => { if (active) { setLoading(false); silentRef.current = false; } });
-    return () => { active = false; };
+    return () => { active = false; window.clearTimeout(retryTimer); };
   }, [path, accessToken, revision]);
   return { data, error, loading, refresh };
 }
@@ -56,11 +64,15 @@ function useLiveRefresh(refresh: (silent?: boolean) => void, ms = 60_000) {
   }, [ms]);
 }
 
-function ServiceUnavailable({ error, subject }: { error: ApiError | null; subject: string }) {
-  const notReady = !error || error.status === 503 || error.status === 0;
+function ServiceUnavailable({ error, subject, onRetry }: { error: ApiError | null; subject: string; onRetry?: () => void }) {
+  const notReady = !error || error.status === 503 || error.status === 0 || error.code === 'timeout';
+  const description = !error ? 'لم يتم توصيل قاعدة التشغيل أو مصدر Google الدائم بعد.'
+    : error.code === 'timeout' ? 'مصدر البيانات تأخر في الرد. جرّب مرة ثانية؛ البيانات تنقرا أول مرة أبطأ شوية وبعدها تصير جاهزة.'
+    : notReady ? 'تعذر قراءة البيانات من المصدر حالياً. ما نعرضوش أرقام وهمية.' : error.message;
   return (
     <div className="panel operational-empty-panel">
-      <EmptyState icon={<LockKeyhole size={24} />} title={notReady ? `${subject} غير متاح حالياً` : 'تعذر الوصول'} description={notReady ? 'لم يتم توصيل قاعدة التشغيل أو مصدر Google الدائم بعد. لن نعرض سجلات أو أرقاماً وهمية.' : error.message} />
+      <EmptyState icon={<LockKeyhole size={24} />} title={notReady ? `${subject} غير متاح حالياً` : 'تعذر الوصول'} description={description} />
+      {onRetry && <button type="button" className="button button-primary" onClick={onRetry}><RefreshCw size={15} /> إعادة المحاولة</button>}
     </div>
   );
 }
@@ -506,7 +518,7 @@ export function CallsPage() {
             <button className={`chip ${queueFilter === 'callback' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('callback')}>مواعيد إعادة الاتصال{counts.callback ? ` (${counts.callback})` : ''}</button>
           </div>
           {!queue.loading && !queue.error && queueItems.length > queueVisible && <div className="load-more-row"><button className="button button-outline" onClick={() => setQueueVisible((value) => value + 30)}>عرض المزيد ({formatNumber(queueItems.length - queueVisible)} متبقية)</button></div>}
-          {queue.loading ? <Panel><LoadingState label="جاري تحميل قائمة الاتصالات" /></Panel> : queue.error ? <ServiceUnavailable error={queue.error} subject="قائمة الاتصالات" /> : queueItems.length ? (
+          {queue.loading ? <Panel><LoadingState label="جاري تحميل قائمة الاتصالات" /></Panel> : queue.error ? <ServiceUnavailable error={queue.error} subject="قائمة الاتصالات" onRetry={() => queue.refresh()} /> : queueItems.length ? (
             <div className="queue-list">
               {queueItems.slice(0, queueVisible).map((item) => <QueueCard key={item.review.ticketNumber} item={item} token={session?.access_token} canAssign={canAssign} directory={directory} onDone={handleDone} />)}
             </div>
@@ -818,7 +830,7 @@ export function UsersPage() {
           </form>
         </Panel>
         <Panel title="الحسابات الحالية" subtitle="مدير النظام الأول محمي من التعديل أو التعطيل.">
-          <div className="form-actions"><label className="checkbox-row"><input type="checkbox" checked={showDeleted} onChange={(event) => setShowDeleted(event.target.checked)} /><span>عرض الحسابات المحذوفة</span></label></div>
+          <div className="toggle-row toggle-row-card users-filter-row"><span>عرض الحسابات المحذوفة</span><ToggleSwitch checked={showDeleted} onChange={setShowDeleted} label="عرض الحسابات المحذوفة" /></div>
           {loading ? <LoadingState label="جاري تحميل الحسابات" /> : error ? <ServiceUnavailable error={error} subject="إدارة الحسابات" /> : data?.items.length ? (
             <div className="user-list">
               {data.items.map((user) => user.deletedAt ? <article className="user-row user-row-deleted" key={user.userId}>
