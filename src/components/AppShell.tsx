@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity, BarChart3, Bell, ClipboardList, FileClock, LayoutDashboard,
@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type { SystemRole } from '../domain/types';
+import { LoadingState } from './ui';
 
 const roleLabel: Record<SystemRole, string> = {
   system_admin: 'مدير النظام',
@@ -100,7 +101,7 @@ export function AppShell() {
             </div>
           </div>
         </header>
-        <main className="page-content"><Outlet /></main>
+        <main className="page-content"><Suspense fallback={<LoadingState label="جاري تحميل الصفحة" />}><Outlet /></Suspense></main>
         <footer className="app-footer"><span>النورس · متابعة الجودة</span><span><Activity size={13} /> نظام متابعة داخلي</span></footer>
       </div>
 

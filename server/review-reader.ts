@@ -33,6 +33,24 @@ export const EXPECTED_REVIEW_HEADERS = [
   'الموظف اللي اتصل',
 ] as const;
 
+/** Read window: only rows whose closed date (column A) is on/after this day are loaded. */
+export const REVIEW_WINDOW_START_TEXT = '2026-12-01';
+export const REVIEW_WINDOW_START_MS = Date.UTC(2026, 11, 1);
+
+function closedAtInWindow(row: unknown[]): boolean {
+  const value = row[0];
+  if (value instanceof Date) return !Number.isFinite(value.getTime()) || value.getTime() >= REVIEW_WINDOW_START_MS;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    // Sheets serial date (days since 1899-12-30) fallback.
+    return (value - 25569) * 86_400_000 >= REVIEW_WINDOW_START_MS;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value.trim());
+    return !Number.isFinite(parsed) || parsed >= REVIEW_WINDOW_START_MS;
+  }
+  return true;
+}
+
 export class ReviewSheetError extends Error {
   constructor(readonly code: 'sheet_layout_mismatch' | 'sheet_payload_invalid') {
     super(code);
@@ -48,6 +66,8 @@ export interface ReviewDataset {
   rowsSeen: number;
   rowsAccepted: number;
   rowsRejected: number;
+  rowsBeforeWindow: number;
+  windowStart: string;
   syncedAt: string;
   appsScriptWriteEnabled: boolean;
   followupDisplayValuesByTicket: Map<string, Record<string, string>>;
@@ -78,9 +98,11 @@ export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: str
     throw new ReviewSheetError('sheet_layout_mismatch');
   }
 
-  const sourceRows = payload.values.slice(1)
+  const nonEmptyRows = payload.values.slice(1)
     .map((row, index) => ({ row, display: payload.displayValues[index + 1], formulaFlags: payload.formulaFlags[index + 1] }))
     .filter(({ display }) => display.some((cell) => String(cell ?? '').trim() !== ''));
+  const sourceRows = nonEmptyRows.filter(({ row }) => closedAtInWindow(row));
+  const rowsBeforeWindow = nonEmptyRows.length - sourceRows.length;
   const allRecords = sourceRows.map(({ row, display }) => mapReviewRow(row, display, now));
 
   const identityReport = inspectTicketIdentities(allRecords.map((record) => ({ ticketNumber: record.ticketNumber })));
@@ -121,6 +143,8 @@ export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: str
     rowsSeen,
     rowsAccepted: records.length,
     rowsRejected: rowsSeen - records.length,
+    rowsBeforeWindow,
+    windowStart: REVIEW_WINDOW_START_TEXT,
     syncedAt: now instanceof Date ? now.toISOString() : new Date(now).toISOString(),
     appsScriptWriteEnabled: payload.writeEnabled,
     followupDisplayValuesByTicket,

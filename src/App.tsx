@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, useState, type FormEvent, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
 import { ArrowLeft, KeyRound, LockKeyhole, Mail, ShieldCheck } from 'lucide-react';
 import { AppShell } from './components/AppShell';
@@ -6,10 +6,16 @@ import { EmptyState, FormField, LoadingState, Notice } from './components/ui';
 import { useAuth } from './contexts/AuthContext';
 import type { SystemRole } from './domain/types';
 import { apiFetch } from './lib/api';
-import { DashboardPage } from './pages/DashboardPage';
-import { ReviewsPage } from './pages/ReviewsPage';
-import { ReviewDetailPage } from './pages/ReviewDetailPage';
-import { AlertsPage, AuditPage, CallsPage, ReportsPage, SettingsPage, UsersPage } from './pages/OperationalPages';
+// Pages are code-split so the login screen loads a much smaller bundle.
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((module) => ({ default: module.DashboardPage })));
+const ReviewsPage = lazy(() => import('./pages/ReviewsPage').then((module) => ({ default: module.ReviewsPage })));
+const ReviewDetailPage = lazy(() => import('./pages/ReviewDetailPage').then((module) => ({ default: module.ReviewDetailPage })));
+const AlertsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.AlertsPage })));
+const AuditPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.AuditPage })));
+const CallsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.CallsPage })));
+const ReportsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.ReportsPage })));
+const SettingsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.SettingsPage })));
+const UsersPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.UsersPage })));
 
 function RequireAuth() {
   const { loading, session, profile, profileError } = useAuth();

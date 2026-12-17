@@ -88,3 +88,14 @@ test('formula flags identify protected columns without carrying formula expressi
   assert.deepEqual(result.formulaColumnsByTicket.get('T-3'), ['C']);
   assert.equal(result.cellEditValuesByTicket.get('T-3')?.C, 'ORDER-3');
 });
+
+test('reads only rows closed on/after 2026-12-01 and reports how many older rows were skipped', () => {
+  const old = row(['2026-11-19T10:00:00.000Z', 1001], ['19/11/2026', '1001']);
+  const edge = row(['2026-12-01T00:00:00.000Z', 1002], ['01/12/2026', '1002']);
+  const recent = row(['2026-12-16T10:00:00.000Z', 1003], ['16/12/2026', '1003']);
+  const result = parseReviewSheetPayload(payload([old, edge, recent]), '2026-12-17T12:00:00.000Z');
+  assert.deepEqual(result.records.map((item) => item.ticketNumber), ['1002', '1003']);
+  assert.equal(result.rowsBeforeWindow, 1);
+  assert.equal(result.windowStart, '2026-12-01');
+  assert.equal(result.cellDisplayValuesByTicket.has('1001'), false);
+});

@@ -88,7 +88,9 @@ const FORM_FIELD_TO_COLUMN = Object.fromEntries(
 ) as Record<FollowupFormField, string>;
 
 const setupAttempts = new Map<string, { count: number; expiresAt: number }>();
-const SHEETS_READ_CACHE_MS = 15_000;
+const SHEETS_READ_CACHE_MS = 30_000;
+/** Serve an expired-but-recent snapshot immediately while a fresh read runs in the background. */
+const SHEETS_STALE_SERVE_MS = 10 * 60_000;
 let reviewReadCache: { expiresAt: number; dataset: ReviewDataset } | null = null;
 let reviewReadInFlight: Promise<ReviewDataset> | null = null;
 
@@ -145,23 +147,29 @@ async function addAudit(input: {
   if (error) throw new Error('تعذر حفظ سجل التدقيق.');
 }
 
+async function fetchReviewDataset(): Promise<ReviewDataset> {
+  const payload = await readAppsScriptReviewPayload({
+    endpointUrl: GOOGLE_APPS_SCRIPT_URL,
+    secret: GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
+  });
+  const dataset = parseReviewSheetPayload(payload);
+  reviewReadCache = { expiresAt: Date.now() + SHEETS_READ_CACHE_MS, dataset };
+  return dataset;
+}
+
 async function readReviewsFromAppsScript(options: { forceRefresh?: boolean } = {}): Promise<ReviewDataset> {
-  if (!options.forceRefresh && reviewReadCache && reviewReadCache.expiresAt > Date.now()) return reviewReadCache.dataset;
-  if (reviewReadInFlight) return reviewReadInFlight;
-  reviewReadInFlight = (async () => {
-    const payload = await readAppsScriptReviewPayload({
-      endpointUrl: GOOGLE_APPS_SCRIPT_URL,
-      secret: GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
-    });
-    const dataset = parseReviewSheetPayload(payload);
-    reviewReadCache = { expiresAt: Date.now() + SHEETS_READ_CACHE_MS, dataset };
-    return dataset;
-  })();
-  try {
-    return await reviewReadInFlight;
-  } finally {
-    reviewReadInFlight = null;
+  const cache = reviewReadCache;
+  const cacheAge = cache ? Date.now() - cache.expiresAt : Number.POSITIVE_INFINITY;
+  if (!options.forceRefresh && cache && cacheAge <= 0) return cache.dataset;
+  if (reviewReadInFlight) return options.forceRefresh ? reviewReadInFlight : cache?.dataset ?? reviewReadInFlight;
+  const refresh = fetchReviewDataset().finally(() => { reviewReadInFlight = null; });
+  reviewReadInFlight = refresh;
+  // Stale-while-revalidate: answer instantly from the recent snapshot and refresh in the background.
+  if (!options.forceRefresh && cache && cacheAge <= SHEETS_STALE_SERVE_MS) {
+    refresh.catch(() => undefined);
+    return cache.dataset;
   }
+  return refresh;
 }
 
 interface SheetsWriteGateStatus {
@@ -535,6 +543,8 @@ apiRouter.get('/dashboard', requireRoles(...roles), async (_req, res) => {
         lastAttemptAt: dataset.syncedAt,
         lastSuccessAt: dataset.syncedAt,
         rowsSeen: dataset.rowsSeen,
+        rowsBeforeWindow: dataset.rowsBeforeWindow,
+        windowStart: dataset.windowStart,
         rowsAccepted: dataset.rowsAccepted,
         rowsRejected: dataset.rowsRejected,
         errorCode: dataset.duplicateTickets.length ? 'duplicate_ticket_number'
@@ -559,10 +569,24 @@ apiRouter.get('/reviews', requireRoles(...roles), async (req, res) => {
     const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
     const pageSize = Number.isInteger(requestedPageSize) && requestedPageSize > 0 ? Math.min(100, requestedPageSize) : 25;
     const selectedStatus = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const listFilter = (key: string): string => (typeof req.query[key] === 'string' ? (req.query[key] as string).trim().slice(0, 100) : '');
+    const exactFilters: Array<[string, (review: Review) => string | null]> = [
+      ['connection', (review) => review.connectionStatus],
+      ['reason', (review) => review.dissatisfactionReason],
+      ['party', (review) => review.responsibleParty],
+      ['issue', (review) => review.issueOngoing],
+      ['action', (review) => review.actionTaken],
+      ['satisfaction', (review) => review.satisfaction],
+      ['trader', (review) => review.traderStatus],
+    ];
+    const activeFilters = exactFilters
+      .map(([key, pick]) => [listFilter(key), pick] as const)
+      .filter(([value]) => value !== '');
     const filtered = dataset.records.filter((review) => {
       if (selectedStatus === 'متأخر' && review.slaState !== 'overdue') return false;
       if (selectedStatus && selectedStatus !== 'متأخر'
         && review.followupStatus !== selectedStatus && review.operationalStatus !== selectedStatus) return false;
+      if (activeFilters.some(([value, pick]) => (pick(review) ?? '') !== value)) return false;
       if (!query) return true;
       const searchable = [review.ticketNumber, review.orderCode, review.store, review.category, review.ticketSubject,
         review.supportEmployee, review.followupStatus, review.dissatisfactionReason, review.contactedBy]
@@ -576,6 +600,8 @@ apiRouter.get('/reviews', requireRoles(...roles), async (req, res) => {
       page,
       pageSize,
       duplicateTickets: dataset.duplicateTickets,
+      rowsBeforeWindow: dataset.rowsBeforeWindow,
+      windowStart: dataset.windowStart,
     });
   } catch (error) {
     return sendSheetReadError(res, error);

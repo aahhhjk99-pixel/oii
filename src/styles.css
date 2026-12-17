@@ -280,3 +280,7 @@ textarea { resize: vertical; line-height: 1.8; }
   .column-permission-grid { grid-template-columns: 1fr; }
   .user-row { flex-wrap: wrap; }
 }
+
+.list-filter-panel { padding: 1rem 1.25rem; }
+.list-filter-panel .form-grid { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.filter-actions { display: flex; justify-content: flex-end; margin-top: .75rem; }

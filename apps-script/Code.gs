@@ -9,6 +9,9 @@ const MAX_WRITE_BODY_BYTES = 32768;
 const MAX_EXPECTED_TEXT_LENGTH = 3000;
 const MAX_DESIRED_TEXT_LENGTH = 3000;
 const MAX_TICKET_NUMBER_LENGTH = 128;
+// Only rows whose closed date (column A) is on/after this day are returned for reading.
+const READ_WINDOW_START_TEXT = '2026-12-01';
+const READ_WINDOW_START_UTC_MS = Date.UTC(2026, 11, 1);
 const WRITE_COLUMNS = ['A', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U'];
 const EXPECTED_REVIEW_HEADERS = [
   'تاريخ الإغلاق',
@@ -45,23 +48,41 @@ function doGet(e) {
     if (!sheet) return json_({ ok: false, error: { code: 'source_not_found' } });
 
     const lastRow = Math.max(sheet.getLastRow(), 1);
-    const range = sheet.getRange(1, 1, lastRow, REVIEW_COLUMN_COUNT);
-    const formulas = range.getFormulas();
+    const header = sheet.getRange(1, 1, 1, REVIEW_COLUMN_COUNT);
+    const headerFormulas = header.getFormulas();
+    const firstDataRow = findWindowStartRow_(sheet, lastRow);
+    const dataCount = Math.max(lastRow - firstDataRow + 1, 0);
+    const range = dataCount > 0 ? sheet.getRange(firstDataRow, 1, dataCount, REVIEW_COLUMN_COUNT) : null;
+    const formulas = range ? range.getFormulas() : [];
     return json_({
       ok: true,
       spreadsheetId: SPREADSHEET_ID,
       tabName: REVIEW_TAB_NAME,
-      values: range.getValues(),
-      displayValues: range.getDisplayValues(),
+      windowStart: READ_WINDOW_START_TEXT,
+      values: header.getValues().concat(range ? range.getValues() : []),
+      displayValues: header.getDisplayValues().concat(range ? range.getDisplayValues() : []),
       // Expose formula presence only; formula text is never returned to the server.
-      formulaFlags: formulas.map(function (row) { return row.map(function (formula) { return formula !== ''; }); }),
-      rowsSeen: Math.max(sheet.getLastRow() - 1, 0),
+      formulaFlags: headerFormulas.map(function (row) { return row.map(function (formula) { return formula !== ''; }); })
+        .concat(formulas.map(function (row) { return row.map(function (formula) { return formula !== ''; }); })),
+      rowsSeen: dataCount,
       writeEnabled: isWriteEnabled_(),
     });
   } catch (_) {
     // Never return source data, stack traces, or internal identifiers in errors.
     return json_({ ok: false, error: { code: 'read_failed' } });
   }
+}
+
+// Rows are ordered by closed date; scan column A once to find the first row in the window.
+// Returns lastRow + 1 when no row qualifies (header only).
+function findWindowStartRow_(sheet, lastRow) {
+  if (lastRow < 2) return lastRow + 1;
+  const columnA = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  for (let index = 0; index < columnA.length; index += 1) {
+    const value = columnA[index][0];
+    if (value instanceof Date && value.getTime() >= READ_WINDOW_START_UTC_MS) return index + 2;
+  }
+  return lastRow + 1;
 }
 
 function doPost(e) {
