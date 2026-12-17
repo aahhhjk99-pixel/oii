@@ -1663,6 +1663,11 @@ export async function runNotificationSweep(): Promise<void> {
   } catch (error) {
     console.error('[notifications] sweep failed', error instanceof Error ? error.message.slice(0, 80) : 'unknown');
     if (!errorCode) errorCode = 'SWEEP_FAILED';
+    await admin.from('audit_events').insert({
+      actor_user_id: null, event_type: 'sync_failed', subject_type: 'system', subject_user_id: null, ticket_number: null,
+      changed_columns: [], old_values: {}, new_values: { sweep: 'notifications', stage: errorCode, reason: (error instanceof Error ? error.message : 'unknown').slice(0, 200) },
+      outcome: 'failure',
+    }).then(() => undefined, () => undefined);
   } finally {
     sweepRunning = false;
     await admin.from('sync_state').upsert({
