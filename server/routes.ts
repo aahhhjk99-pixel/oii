@@ -1578,8 +1578,11 @@ export async function runNotificationSweep(): Promise<void> {
     const records = dataset.records;
     seen = records.length;
     if (!records.length) return;
+    const { data: previousRun } = await admin.from('sync_state').select('state_key').eq('state_key', 'notification_sweep').maybeSingle();
+    const firstRun = !previousRun;
     const known = new Set((await readAllRows('review_receipts', 'ticket_number')).map((row) => String(row.ticket_number)));
-    const nowIso = new Date().toISOString();
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
     const missing = records.filter((review) => !known.has(review.ticketNumber));
     missingCount = missing.length;
     const seedReceipts = async () => {
@@ -1591,13 +1594,20 @@ export async function runNotificationSweep(): Promise<void> {
       }
     };
     await seedReceipts().catch((error) => { errorCode = 'RECEIPT_UPSERT'; throw error; });
-    if (known.size === 0) return; // first run: seed silently, no announcements for existing history
+    if (firstRun) return; // first run: seed receipts silently, never announce existing history
+    const recentCutoff = now - 72 * 3_600_000;
+    const alertCutoff = now - 7 * 24 * 3_600_000;
+    const closedTime = (value: string | null) => (value ? Date.parse(value) : Number.NaN);
 
     const accounts = await activeAccounts().catch((error) => { errorCode = 'ACCOUNTS_READ'; throw error; });
     const staff = recipientsForRoles(accounts, ['review_agent', 'quality_manager', 'system_admin']);
     const managers = recipientsForRoles(accounts, ['quality_manager', 'system_admin']);
     if (missing.length) {
-      created += await deliverNotifications(missing.map((review) => ({
+      const announced = missing.filter((review) => {
+        const closed = closedTime(review.closedAt);
+        return Number.isFinite(closed) ? closed >= recentCutoff : true;
+      });
+      created += await deliverNotifications(announced.map((review) => ({
         type: 'new_review', title: 'تقييم سلبي جديد وصل من الشيت', severity: 'warning' as const,
         message: `${review.store || 'متجر'} · تذكرة ${review.ticketNumber}${review.stars ? ` · ${review.stars} نجوم` : ''}. المطلوب: الاتصال بالتاجر قبل ${review.contactBefore ? new Date(review.contactBefore).toLocaleString('ar-LY') : 'الموعد المحدد'}.`,
         ticketNumber: review.ticketNumber, recipients: staff, dedupeKey: `new_review:${review.ticketNumber}`,
@@ -1620,8 +1630,8 @@ export async function runNotificationSweep(): Promise<void> {
       }
       if (row.outcome === 'answered') answeredTickets.add(ticket);
     }
-    const open = records.filter((review) => review.followupStatus !== 'مغلق' && !answeredTickets.has(review.ticketNumber));
-    const now = Date.now();
+    const open = records.filter((review) => review.followupStatus !== 'مغلق' && !answeredTickets.has(review.ticketNumber)
+      && (Number.isFinite(closedTime(review.closedAt)) ? closedTime(review.closedAt) >= alertCutoff : true));
     const auto: NotificationDraft[] = [];
     for (const review of open) {
       const label = `${review.store || 'متجر'} · تذكرة ${review.ticketNumber}`;
