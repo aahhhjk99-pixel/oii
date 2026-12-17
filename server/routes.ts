@@ -1555,6 +1555,7 @@ let sweepRunning = false;
 export async function runNotificationSweep(): Promise<void> {
   if (sweepRunning) return;
   sweepRunning = true;
+  let sweepError: string | null = null;
   try {
     const admin = getAdminClient();
     const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
@@ -1640,9 +1641,20 @@ export async function runNotificationSweep(): Promise<void> {
     }
     if (auto.length) await deliverNotifications(auto);
   } catch (error) {
-    console.error('[notifications] sweep failed', error instanceof Error ? error.message.slice(0, 80) : 'unknown');
+    const message = error instanceof Error ? error.message : 'unknown';
+    console.error('[notifications] sweep failed', message.slice(0, 80));
+    sweepError = message.slice(0, 120);
+    await addAudit({ eventType: 'sync_failed', subjectType: 'system', newValues: { sweep: 'notifications', reason: message.slice(0, 200) }, outcome: 'failure' }).catch(() => undefined);
+    await getAdminClient().from('sync_state').upsert({
+      state_key: 'notification_sweep', status: 'failed', last_attempt_at: new Date().toISOString(),
+      error_code: 'SWEEP_FAILED', updated_at: new Date().toISOString(),
+    }, { onConflict: 'state_key' }).then(() => undefined, () => undefined);
   } finally {
     sweepRunning = false;
+    if (!sweepError) await getAdminClient().from('sync_state').upsert({
+      state_key: 'notification_sweep', status: 'succeeded', last_attempt_at: new Date().toISOString(),
+      last_success_at: new Date().toISOString(), error_code: sweepError, updated_at: new Date().toISOString(),
+    }, { onConflict: 'state_key' }).then(() => undefined, () => undefined);
   }
 }
 
