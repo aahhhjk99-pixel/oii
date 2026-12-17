@@ -53,7 +53,7 @@ export function AppShell() {
     <div className="app-shell">
       <aside className={`sidebar ${mobileMenuOpen ? 'sidebar-open' : ''}`} aria-label="التنقل الرئيسي">
         <div className="brand-lockup">
-          <img src="/assets/nawras-mark.png" alt="" className="brand-mark" />
+          <img src="/assets/nawras-mark.svg" alt="" className="brand-mark" />
           <div className="brand-text"><strong>النورس</strong><span>متابعة الجودة</span></div>
           <button className="icon-button mobile-close" aria-label="إغلاق القائمة" onClick={() => setMobileMenuOpen(false)}><X size={20} /></button>
         </div>

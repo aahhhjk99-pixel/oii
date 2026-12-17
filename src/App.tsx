@@ -19,7 +19,7 @@ function RequireAuth() {
     return (
       <div className="full-screen-state">
         <div className="auth-card auth-card-compact">
-          <div className="auth-brand"><img src="/assets/nawras-mark.png" alt="" /><span>النورس</span></div>
+          <div className="auth-brand"><img src="/assets/nawras-mark.svg" alt="" /><span>النورس</span></div>
           <Notice title="الحساب غير جاهز للدخول" tone="warning">
             {profileError || 'لم يُعثر على دور نشط لهذا الحساب. يراجع مدير النظام إعداد الحساب.'}
           </Notice>
@@ -60,7 +60,7 @@ function LoginPage() {
   return (
     <div className="auth-page">
       <div className="auth-art-panel">
-        <div className="auth-art-brand"><img src="/assets/nawras-mark.png" alt="" /><div><strong>النورس</strong><span>مركز متابعة الجودة</span></div></div>
+        <div className="auth-art-brand"><img src="/assets/nawras-mark.svg" alt="" /><div><strong>النورس</strong><span>مركز متابعة الجودة</span></div></div>
         <div className="auth-message">
           <span className="auth-kicker">منظومة داخلية</span>
           <h1>كل تقييم سلبي<br /><em>له خطوة تالية.</em></h1>
@@ -71,7 +71,7 @@ function LoginPage() {
       </div>
       <div className="auth-form-panel">
         <div className="auth-form-wrap">
-          <div className="mobile-auth-brand"><img src="/assets/nawras-mark.png" alt="" /><strong>النورس</strong></div>
+          <div className="mobile-auth-brand"><img src="/assets/nawras-mark.svg" alt="" /><strong>النورس</strong></div>
           <span className="auth-kicker auth-kicker-light">أهلاً بعودتك</span>
           <h2>تسجيل الدخول</h2>
           <p className="auth-subtitle">استخدم البريد وكلمة المرور التي أنشأها مدير النظام.</p>
@@ -138,7 +138,7 @@ function BootstrapPage() {
     <div className="auth-page auth-page-single">
       <div className="auth-form-panel auth-form-panel-full">
         <div className="auth-form-wrap">
-          <div className="auth-brand"><img src="/assets/nawras-mark.png" alt="" /><span>النورس</span></div>
+          <div className="auth-brand"><img src="/assets/nawras-mark.svg" alt="" /><span>النورس</span></div>
           <span className="auth-kicker auth-kicker-light">إعداد لمرة واحدة</span>
           <h2>إنشاء مدير النظام الأول</h2>
           <p className="auth-subtitle">هذه الصفحة لا تفتح تسجيلًا عامًا. يلزم رمز إعداد سري مخزّن على الخادم.</p>
@@ -199,7 +199,7 @@ function ChangePasswordPage() {
     <div className="auth-page auth-page-single">
       <div className="auth-form-panel auth-form-panel-full">
         <div className="auth-form-wrap">
-          <div className="auth-brand"><img src="/assets/nawras-mark.png" alt="" /><span>النورس</span></div>
+          <div className="auth-brand"><img src="/assets/nawras-mark.svg" alt="" /><span>النورس</span></div>
           <span className="auth-kicker auth-kicker-light">خطوة أمان</span>
           <h2>غيّر كلمة المرور</h2>
           <p className="auth-subtitle">يلزم ضبط كلمة مرور جديدة قبل الدخول إلى بيانات المتابعة.</p>
