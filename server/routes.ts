@@ -1436,24 +1436,34 @@ apiRouter.get('/calls/queue', requireRoles(...roles), async (req, res) => {
     const tickets = open.map((review) => review.ticketNumber);
     if (!tickets.length) return res.json({ items: [], attemptsHistory: [] });
     const admin = getAdminClient();
-    const [{ data: attempts }, { data: assignments, error: assignmentError }] = await Promise.all([
-      admin.from('call_attempts')
-        .select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by')
-        .in('ticket_number', tickets).order('attempt_number').limit(2000),
-      admin.from('review_assignments').select('ticket_number,assigned_to,updated_at').in('ticket_number', tickets).limit(2000),
-    ]);
-    if (assignmentError) return sendError(res, 503, 'calls_unavailable', 'تعذر تحميل الإسنادات.');
+    const chunks: string[][] = [];
+    for (let index = 0; index < tickets.length; index += 80) chunks.push(tickets.slice(index, index + 80));
+    const attempts: Array<{ call_attempt_id: string; ticket_number: string; attempt_number: number; outcome: string; notes: string | null; callback_at: string | null; attempted_at: string; performed_by: string }> = [];
+    const assignments: Array<{ ticket_number: string; assigned_to: string; updated_at: string }> = [];
+    let assignmentError: unknown = null;
+    for (const chunk of chunks) {
+      const [{ data: attemptRows, error: attemptsError }, { data: assignmentRows, error: assignError }] = await Promise.all([
+        admin.from('call_attempts')
+          .select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by')
+          .in('ticket_number', chunk).order('attempt_number').limit(1000),
+        admin.from('review_assignments').select('ticket_number,assigned_to,updated_at').in('ticket_number', chunk).limit(1000),
+      ]);
+      if (attemptsError || assignError) { assignmentError = attemptsError || assignError; break; }
+      attempts.push(...(attemptRows || []));
+      assignments.push(...(assignmentRows || []));
+    }
+    if (assignmentError) return sendError(res, 503, 'calls_unavailable', 'تعذر تحميل الإسنادات أو المحاولات.');
     const names = await userNames([
-      ...(attempts || []).map((row) => row.performed_by),
-      ...(assignments || []).map((row) => row.assigned_to),
+      ...attempts.map((row) => row.performed_by),
+      ...assignments.map((row) => row.assigned_to),
     ]);
     const attemptsByTicket = new Map<string, typeof attempts>();
-    for (const row of attempts || []) {
+    for (const row of attempts) {
       const list = attemptsByTicket.get(row.ticket_number) || [];
       list.push(row);
       attemptsByTicket.set(row.ticket_number, list);
     }
-    const assignmentByTicket = new Map((assignments || []).map((row) => [row.ticket_number, row]));
+    const assignmentByTicket = new Map(assignments.map((row) => [row.ticket_number, row]));
     const now = Date.now();
     const priority: Record<string, number> = { overdue: 0, due_soon: 1, on_track: 2, unknown: 3 };
     let items = open.map((review) => {
