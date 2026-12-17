@@ -1559,7 +1559,7 @@ async function readAllRows(table: string, columns: string, pageSize = 1000): Pro
   for (let from = 0; from < 20000; from += pageSize) {
     const { data, error } = await admin.from(table).select(columns).range(from, from + pageSize - 1);
     if (error) throw new Error(`${table} read failed`);
-    rows.push(...((data || []) as Array<Record<string, unknown>>));
+    rows.push(...((data || []) as unknown as Array<Record<string, unknown>>));
     if (!data || data.length < pageSize) break;
   }
   return rows;
