@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertOctagon, AlertTriangle, Bell, BellRing, Check, CheckCheck, ClipboardList, Clock3, FileClock, FileText,
-  History, LockKeyhole, Phone, PhoneCall, PhoneOff, Plus, RefreshCw, Send, ShieldCheck, UserCheck, UserRound, Users,
+  History, LockKeyhole, Phone, PhoneCall, PhoneOff, Plus, RefreshCw, Send, ShieldCheck, Trash2, UserCheck, UserRound, Users,
 } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
@@ -115,6 +115,30 @@ export function AlertsPage() {
     } finally { setBusyId(''); }
   }
 
+  async function deleteOne(id: string) {
+    if (!window.confirm('حذف هذا الإشعار نهائياً؟')) return;
+    setBusyId(id); setMessage('');
+    try {
+      await apiFetch(`/api/alerts/${encodeURIComponent(id)}`, session?.access_token, { method: 'DELETE' });
+      setMessage('تم حذف الإشعار.');
+      refresh();
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : 'تعذر حذف الإشعار.');
+    } finally { setBusyId(''); }
+  }
+
+  async function deleteRead() {
+    if (!window.confirm('حذف كل الإشعارات المقروءة نهائياً؟')) return;
+    setBusyId('delete-read'); setMessage('');
+    try {
+      const result = await apiFetch<{ count: number }>('/api/alerts/delete-read', session?.access_token, { method: 'POST' });
+      setMessage(result.count ? `تم حذف ${formatNumber(result.count)} إشعار مقروء.` : 'ما فيش إشعارات مقروءة للحذف.');
+      refresh();
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : 'تعذر حذف الإشعارات.');
+    } finally { setBusyId(''); }
+  }
+
   async function sendMessage(event: FormEvent) {
     event.preventDefault();
     if (sending) return;
@@ -141,6 +165,7 @@ export function AlertsPage() {
   }
 
   const unreadCount = (data?.items || []).filter((item) => !item.read_at).length;
+  const readCount = (data?.items || []).filter((item) => item.read_at).length;
 
   return (
     <div className="page-stack">
@@ -161,6 +186,7 @@ export function AlertsPage() {
             <span className="form-microcopy">{data ? `${formatNumber(data.items.length)} إشعار` : ''}</span>
             <div className="list-toolbar-actions">
               <button className="button button-small button-outline" disabled={!unreadCount || busyId === 'all'} onClick={() => void markAllRead()}><CheckCheck size={14} /> تعليم الكل كمقروء</button>
+              <button className="button button-small button-outline button-danger-outline" disabled={!readCount || busyId === 'delete-read'} onClick={() => void deleteRead()}><Trash2 size={14} /> حذف المقروءة</button>
               <button className="button button-small button-outline" onClick={refresh}><RefreshCw size={14} /> تحديث</button>
             </div>
           </div>
@@ -184,6 +210,7 @@ export function AlertsPage() {
                     </small>
                   </div>
                   {!item.read_at && <button className="button button-small button-outline" onClick={() => void markRead(item.notification_id)} disabled={busyId === item.notification_id}>{busyId === item.notification_id ? '...' : <><Check size={14} /> تم الاطلاع</>}</button>}
+                  {item.read_at && <button className="button button-small button-outline button-danger-outline" onClick={() => void deleteOne(item.notification_id)} disabled={busyId === item.notification_id} aria-label="حذف الإشعار"><Trash2 size={14} /> {busyId === item.notification_id ? '...' : 'حذف'}</button>}
                 </article>
               ))}
             </div>

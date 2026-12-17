@@ -1266,6 +1266,48 @@ apiRouter.patch('/alerts/:id/read', requireRoles(...roles), async (req, res) => 
   }
 });
 
+apiRouter.post('/alerts/delete-read', requireRoles(...roles), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const admin = getAdminClient();
+    const { data: own, error: ownError } = await admin.from('notifications')
+      .select('notification_id').eq('recipient_user_id', auth.userId).not('read_at', 'is', null).limit(500);
+    const { data: roleRows, error: roleError } = await admin.from('notifications')
+      .select('notification_id').is('recipient_user_id', null).eq('target_role', auth.profile.role).not('read_at', 'is', null).limit(500);
+    if (ownError || roleError) return sendError(res, 503, 'alert_delete_failed', 'تعذر حذف الإشعارات.');
+    const ids = [...(own || []), ...(roleRows || [])].map((row) => row.notification_id);
+    if (!ids.length) return res.json({ ok: true, count: 0 });
+    for (let index = 0; index < ids.length; index += 100) {
+      const { error } = await admin.from('notifications').delete().in('notification_id', ids.slice(index, index + 100));
+      if (error) return sendError(res, 503, 'alert_delete_failed', 'تعذر حذف بعض الإشعارات.');
+    }
+    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'system', outcome: 'info' });
+    return res.json({ ok: true, count: ids.length });
+  } catch {
+    return sendError(res, 503, 'alert_delete_failed', 'تعذر حذف الإشعارات.');
+  }
+});
+
+apiRouter.delete('/alerts/:id', requireRoles(...roles), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const admin = getAdminClient();
+    const { data: item, error: readError } = await admin.from('notifications')
+      .select('notification_id,recipient_user_id,target_role,read_at').eq('notification_id', req.params.id).maybeSingle();
+    if (readError || !item) return sendError(res, 404, 'alert_not_found', 'الإشعار غير موجود.');
+    const mine = item.recipient_user_id === auth.userId
+      || (item.recipient_user_id === null && item.target_role === auth.profile.role);
+    if (!mine) return sendError(res, 403, 'forbidden', 'ليس لديك صلاحية لحذف هذا الإشعار.');
+    if (!item.read_at) return sendError(res, 409, 'alert_not_read', 'علّم الإشعار كمقروء أولاً ثم احذفه.');
+    const { error } = await admin.from('notifications').delete().eq('notification_id', item.notification_id);
+    if (error) return sendError(res, 503, 'alert_delete_failed', 'تعذر حذف الإشعار.');
+    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'system', outcome: 'info' });
+    return res.json({ ok: true });
+  } catch {
+    return sendError(res, 503, 'alert_delete_failed', 'تعذر حذف الإشعار.');
+  }
+});
+
 apiRouter.post('/alerts/send', requireRoles('system_admin', 'company_manager', 'quality_manager'), async (req, res) => {
   const parsed = sendAlertSchema.safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_alert', 'اكتب عنواناً ونصاً صالحين للرسالة (حتى 120 و1000 حرف).');

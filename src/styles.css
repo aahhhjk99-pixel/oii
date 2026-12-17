@@ -358,3 +358,5 @@ textarea { resize: vertical; line-height: 1.8; }
 .combo-option { display: block; width: 100%; text-align: right; border: 0; background: transparent; font: inherit; font-size: 12px; padding: 7px 9px; border-radius: 7px; cursor: pointer; color: var(--ink); }
 .combo-option:hover, .combo-option.is-selected { background: var(--plum-soft); color: var(--plum-dark); }
 .combo-empty { padding: 7px 9px; font-size: 10px; color: var(--muted); }
+.button-danger-outline { color: var(--red); border-color: rgba(184, 92, 99, .35); }
+.button-danger-outline:hover { background: var(--red-soft); border-color: var(--red); color: var(--red); }
