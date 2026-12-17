@@ -73,6 +73,7 @@ function alertIcon(type: string) {
 export function AlertsPage() {
   const { session, profile } = useAuth();
   const [onlyUnread, setOnlyUnread] = useState(false);
+  const [alertsVisible, setAlertsVisible] = useState(30);
   const { data, error, loading, refresh } = useRefreshable<{ items: AlertItem[] }>(
     `/api/alerts?limit=150${onlyUnread ? '&unread=1' : ''}`, session?.access_token,
   );
@@ -198,8 +199,10 @@ export function AlertsPage() {
             </div>
           </div>
           {loading ? <Panel><LoadingState label="جاري تحميل الإشعارات" /></Panel> : error ? <ServiceUnavailable error={error} subject="الإشعارات" /> : data?.items.length ? (
+            <>
+            {data.items.length > alertsVisible && <div className="load-more-row"><button className="button button-outline" onClick={() => setAlertsVisible((value) => value + 30)}>عرض المزيد ({formatNumber(data.items.length - alertsVisible)} متبقية)</button></div>}
             <div className="operational-list">
-              {data.items.map((item) => (
+              {data.items.slice(0, alertsVisible).map((item) => (
                 <article className={`operational-card alert-card alert-${item.severity} ${item.read_at ? 'is-read' : ''}`} key={item.notification_id}>
                   <span className={`operational-icon alert-icon-${item.severity}`}>{alertIcon(item.notification_type)}</span>
                   <div className="operational-card-content">
@@ -221,6 +224,7 @@ export function AlertsPage() {
                 </article>
               ))}
             </div>
+            </>
           ) : (
             <div className="panel"><EmptyState icon={<Bell size={24} />} title={onlyUnread ? 'ما فيش إشعارات غير مقروءة' : 'ما فيش إشعارات حالياً'} description="توصلك هنا إشعارات التذاكر الجديدة، وتجاوز مهلة 24 ساعة، ومواعيد إعادة الاتصال، والإسنادات، ورسائل الإدارة." /></div>
           )}
@@ -415,8 +419,10 @@ export function CallsPage() {
   const [queueFilter, setQueueFilter] = useState<'all' | 'mine' | 'unassigned' | 'overdue' | 'callback'>('all');
   const [historyMine, setHistoryMine] = useState(false);
   const queue = useRefreshable<{ items: CallQueueItem[] }>(`/api/calls/queue?filter=${queueFilter}`, session?.access_token);
+  useEffect(() => { setQueueVisible(30); }, [queueFilter]);
   const history = useRefreshable<{ items: CallAttempt[] }>(`/api/calls?limit=150${historyMine ? '&mine=1' : ''}`, session?.access_token);
   const [message, setMessage] = useState('');
+  const [queueVisible, setQueueVisible] = useState(30);
   const [directory, setDirectory] = useState<DirectoryUser[]>([]);
   const canAssign = profile?.role === 'system_admin' || profile?.role === 'company_manager' || profile?.role === 'quality_manager';
   const canCall = canAssign || profile?.role === 'review_agent';
@@ -476,9 +482,10 @@ export function CallsPage() {
             <button className={`chip ${queueFilter === 'overdue' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('overdue')}>متأخرة{counts.overdue ? ` (${counts.overdue})` : ''}</button>
             <button className={`chip ${queueFilter === 'callback' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('callback')}>مواعيد إعادة الاتصال{counts.callback ? ` (${counts.callback})` : ''}</button>
           </div>
+          {!queue.loading && !queue.error && queueItems.length > queueVisible && <div className="load-more-row"><button className="button button-outline" onClick={() => setQueueVisible((value) => value + 30)}>عرض المزيد ({formatNumber(queueItems.length - queueVisible)} متبقية)</button></div>}
           {queue.loading ? <Panel><LoadingState label="جاري تحميل قائمة الاتصالات" /></Panel> : queue.error ? <ServiceUnavailable error={queue.error} subject="قائمة الاتصالات" /> : queueItems.length ? (
             <div className="queue-list">
-              {queueItems.map((item) => <QueueCard key={item.review.ticketNumber} item={item} token={session?.access_token} canAssign={canAssign} directory={directory} onDone={handleDone} />)}
+              {queueItems.slice(0, queueVisible).map((item) => <QueueCard key={item.review.ticketNumber} item={item} token={session?.access_token} canAssign={canAssign} directory={directory} onDone={handleDone} />)}
             </div>
           ) : <div className="panel"><EmptyState icon={<Phone size={24} />} title="ما فيش تذاكر مفتوحة تحتاج اتصال" description="كل التذاكر المفتوحة تم الرد عليها، أو استُخدمت محاولاتها الثلاث. غيّر الفلتر لرؤية الأخرى." /></div>}
         </>

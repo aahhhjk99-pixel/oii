@@ -394,3 +394,5 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .note-form textarea { width: 100%; font: inherit; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; resize: vertical; background: #fff; }
 .text-button { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .text-button.text-danger { color: var(--red); }
+
+.load-more-row { display: flex; justify-content: center; padding: 6px 0; }

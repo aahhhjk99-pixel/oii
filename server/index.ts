@@ -24,9 +24,28 @@ app.use('/api', (_req, res, next) => {
 });
 /** Tiny in-memory cache for GET reads: instant back/forward navigation; cleared by any write. */
 const READ_FRESH_MS = 8_000;
+const READ_CACHE_MAX_BYTES = 40 * 1024 * 1024;
+const READ_CACHE_MAX_ENTRIES = 500;
 const readCache = new Map<string, { at: number; body: Buffer; type: string }>();
+let readCacheBytes = 0;
+function readCacheSet(key: string, entry: { at: number; body: Buffer; type: string }) {
+  const existing = readCache.get(key);
+  if (existing) { readCacheBytes -= existing.body.length; readCache.delete(key); }
+  readCache.set(key, entry);
+  readCacheBytes += entry.body.length;
+  // Evict oldest entries until within limits (Map keeps insertion order).
+  for (const [oldKey, oldEntry] of readCache) {
+    if (readCache.size <= READ_CACHE_MAX_ENTRIES && readCacheBytes <= READ_CACHE_MAX_BYTES) break;
+    readCache.delete(oldKey);
+    readCacheBytes -= oldEntry.body.length;
+  }
+}
+function readCacheClear() {
+  if (readCache.size) readCache.clear();
+  readCacheBytes = 0;
+}
 app.use('/api', (req, res, next) => {
-  if (req.method !== 'GET') { if (readCache.size) readCache.clear(); return next(); }
+  if (req.method !== 'GET') { readCacheClear(); return next(); }
   const token = (req.headers.authorization || '').slice(7);
   if (!token) return next();
   const key = `${createHash('sha256').update(token).digest('hex').slice(0, 24)}|${req.originalUrl}`;
@@ -40,8 +59,7 @@ app.use('/api', (req, res, next) => {
     if (res.statusCode === 200) {
       const buffer = Buffer.from(JSON.stringify(body));
       if (buffer.length < 4_000_000) {
-        if (readCache.size > 3000) readCache.clear();
-        readCache.set(key, { at: Date.now(), body: buffer, type: 'application/json; charset=utf-8' });
+        readCacheSet(key, { at: Date.now(), body: buffer, type: 'application/json; charset=utf-8' });
       }
     }
     return originalJson(body);
