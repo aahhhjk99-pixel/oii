@@ -10,6 +10,7 @@ import { CALL_OUTCOME_LABELS, logCallAttempt, type CallOutcome } from '../lib/ca
 import { QuickCall, CopyTicketButton } from '../components/QuickTools';
 import { useCan } from '../lib/access';
 import { PrioritySelect } from '../components/PrioritySelect';
+import { MessageTemplates } from '../components/MessageTemplates';
 import { GENERAL_CELL_COLUMNS, SHEET_COLUMN_LABELS, type GeneralCellColumn } from '../domain/sheet-permissions';
 
 interface ReviewDetailResponse {
@@ -382,6 +383,7 @@ export function ReviewDetailPage() {
           <StatusBadge value={review.operationalStatus || review.followupStatus || 'جديد'} />
         </div>}
       />
+      <MessageTemplates store={review.store || 'المتجر'} ticketNumber={review.ticketNumber} />
       {detail.duplicateTicket && <Notice title="التذكرة مكررة في المصدر" tone="danger">القراءة متاحة للمراجعة فقط؛ لن يُسمح بالتحديث أو الكتابة لهذه التذكرة.</Notice>}
       {error && <Notice title="تعذر إكمال الإجراء" tone="danger">{error.message}</Notice>}
       {success && <Notice title="تم تسجيل الإجراء" tone="success">{success}</Notice>}

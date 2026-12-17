@@ -98,6 +98,8 @@ export interface CallQueueItem {
   priority?: string | null;
   suggestedPriority?: string | null;
   assignment: { userId: string; name: string; updatedAt: string } | null;
+  nextStep?: { step: string; detail: string; tone: 'urgent' | 'due' | 'normal' | 'done' };
+  idleHours?: number | null;
 }
 
 export interface AuditEvent {

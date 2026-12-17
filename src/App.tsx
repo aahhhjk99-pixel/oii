@@ -17,6 +17,7 @@ const PerformancePage = lazy(() => import('./pages/OperationalPages').then((modu
 const CallsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.CallsPage })));
 const ReportsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.ReportsPage })));
 const SettingsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.SettingsPage })));
+const HelpPage = lazy(() => import('./pages/HelpPage').then((module) => ({ default: module.HelpPage })));
 const AccessPage = lazy(() => import('./pages/AccessPage').then((module) => ({ default: module.AccessPage })));
 const UsersPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.UsersPage })));
 
@@ -253,6 +254,7 @@ export function App() {
             <Route path="performance" element={<Guarded perm="page_performance"><PerformancePage /></Guarded>} />
             <Route path="audit" element={<Guarded perm="page_audit"><AuditPage /></Guarded>} />
             <Route path="users" element={<Guarded perm="page_users"><UsersPage /></Guarded>} />
+            <Route path="help" element={<Guarded perm="page_help"><HelpPage /></Guarded>} />
             <Route path="access" element={<Guarded perm="page_access"><AccessPage /></Guarded>} />
             <Route path="settings" element={<Guarded perm="page_settings"><SettingsPage /></Guarded>} />
           </Route>

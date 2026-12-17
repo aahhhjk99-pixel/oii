@@ -1195,6 +1195,52 @@ apiRouter.get('/reports', requirePerm('page_reports'), async (_req, res) => {
 });
 apiRouter.get('/call-script', requirePerm('widget_call_script'), (_req, res) => res.json(CALL_SCRIPT));
 
+apiRouter.get('/message-templates', requirePerm('page_reviews'), async (_req, res) => {
+  try {
+    const { data, error } = await getAdminClient().from('message_templates')
+      .select('template_id,name,body,sort_order,updated_at').order('sort_order').limit(100);
+    if (error) return sendError(res, 503, 'templates_unavailable', 'تعذر تحميل القوالب.');
+    return res.json({ items: (data || []).map((row) => ({ templateId: row.template_id, name: row.name, body: row.body, sortOrder: row.sort_order, updatedAt: row.updated_at })) });
+  } catch { return sendError(res, 503, 'templates_unavailable', 'تعذر تحميل القوالب.'); }
+});
+
+const templateSchema = z.object({ name: z.string().trim().min(2).max(80), body: z.string().trim().min(5).max(2000), sortOrder: z.number().int().min(0).max(10000).optional() });
+
+apiRouter.post('/message-templates', requirePerm('act_alerts_send'), async (req, res) => {
+  const parsed = templateSchema.safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_template', 'اسم القالب ونصه مطلوبان.');
+  try {
+    const { data, error } = await getAdminClient().from('message_templates').insert({
+      name: parsed.data.name, body: parsed.data.body, sort_order: parsed.data.sortOrder ?? 100, updated_by: authOf(req).userId,
+    }).select('template_id').single();
+    if (error || !data) return sendError(res, 503, 'template_save_failed', 'تعذر إنشاء القالب.');
+    await addAudit({ actorUserId: authOf(req).userId, eventType: 'other', subjectType: 'system', newValues: { features: { template: parsed.data.name } } });
+    return res.status(201).json({ ok: true, templateId: data.template_id, message: 'تم إنشاء القالب.' });
+  } catch { return sendError(res, 503, 'template_save_failed', 'تعذر إنشاء القالب.'); }
+});
+
+apiRouter.patch('/message-templates/:id', requirePerm('act_alerts_send'), async (req, res) => {
+  const parsed = templateSchema.partial().safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_template', 'بيانات القالب غير صالحة.');
+  try {
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString(), updated_by: authOf(req).userId };
+    if (parsed.data.name !== undefined) patch.name = parsed.data.name;
+    if (parsed.data.body !== undefined) patch.body = parsed.data.body;
+    if (parsed.data.sortOrder !== undefined) patch.sort_order = parsed.data.sortOrder;
+    const { data, error } = await getAdminClient().from('message_templates').update(patch).eq('template_id', req.params.id).select('template_id').maybeSingle();
+    if (error || !data) return sendError(res, 404, 'template_not_found', 'القالب غير موجود.');
+    return res.json({ ok: true, message: 'تم حفظ القالب.' });
+  } catch { return sendError(res, 503, 'template_save_failed', 'تعذر حفظ القالب.'); }
+});
+
+apiRouter.delete('/message-templates/:id', requirePerm('act_alerts_send'), async (req, res) => {
+  try {
+    const { data, error } = await getAdminClient().from('message_templates').delete().eq('template_id', req.params.id).select('template_id').maybeSingle();
+    if (error || !data) return sendError(res, 404, 'template_not_found', 'القالب غير موجود.');
+    return res.json({ ok: true, message: 'تم حذف القالب.' });
+  } catch { return sendError(res, 503, 'template_save_failed', 'تعذر حذف القالب.'); }
+});
+
 apiRouter.get('/sync/status', requirePerm('page_settings'), (_req, res) => res.json({
   sync: {
     status: appConfiguration.sheetsReadConfigured ? 'idle' : 'not_configured',
@@ -1522,14 +1568,34 @@ apiRouter.post('/reviews/:ticketNumber/calls', requirePerm('act_log_calls'), asy
   }
 });
 
-apiRouter.get('/calls/queue', requirePerm('page_calls'), async (req, res) => {
-  try {
-    const auth = authOf(req);
-    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+const CALL_OUTCOME_LABEL_AR: Record<string, string> = { answered: 'تم الرد', no_answer: 'لم يرد', invalid_number: 'رقم غير صحيح', callback_requested: 'طلب الاتصال لاحقاً' };
+
+/** "Next step" guidance for a ticket: what the agent should do right now. */
+function nextStepFor(item: { attemptsUsed: number; lastOutcome: string | null; callbackAt: string | null; answered: boolean; review: { slaState: string; contactBefore: string | null; followupStatus: string | null } }, now = Date.now()): { step: string; detail: string; tone: 'urgent' | 'due' | 'normal' | 'done' } {
+  if (item.review.followupStatus === 'مغلق') return { step: 'مغلقة', detail: 'لا إجراء مطلوب', tone: 'done' };
+  if (item.callbackAt && Date.parse(item.callbackAt) <= now) return { step: 'موعد إعادة الاتصال حان', detail: `المطلوب من التاجر: ${new Date(item.callbackAt).toLocaleString('ar')}`, tone: 'urgent' };
+  if (item.answered) return { step: 'متابعة بعد الرد', detail: 'وثّق الحل وتأكد من رضا التاجر ثم أغلق التذكرة', tone: 'normal' };
+  if (item.lastOutcome === 'callback_requested') return { step: 'انتظار الموعد المتفق عليه', detail: item.callbackAt ? `الموعد: ${new Date(item.callbackAt).toLocaleString('ar')}` : 'لم يُسجل موعد؛ سجّل موعداً', tone: item.callbackAt ? 'normal' : 'due' };
+  if (item.lastOutcome === 'invalid_number') return { step: 'تحديث رقم الاتصال', detail: 'الرقم غير صحيح؛ ابحث عن رقم بديل أو أغلق التذكرة', tone: 'due' };
+  if (item.attemptsUsed >= 3) return { step: 'استنفاد المحاولات', detail: 'ثلاث محاولات دون رد؛ راجع الإغلاق مع مدير الجودة', tone: 'due' };
+  if (item.attemptsUsed === 0) return { step: 'أول اتصال', detail: item.review.slaState === 'overdue' ? 'تذكرة متأخرة: ابدأ بها فوراً' : 'اتصل بالتاجر وسجّل النتيجة', tone: item.review.slaState === 'overdue' ? 'urgent' : 'due' };
+  return { step: `إعادة اتصال (محاولة ${item.attemptsUsed + 1} من 3)`, detail: 'جرّب الاتصال في وقت مختلف', tone: item.review.slaState === 'overdue' ? 'urgent' : 'normal' };
+}
+
+/** Idle time since last movement; used to flag tickets with no activity. */
+const IDLE_HOURS = 24;
+function idleHoursFor(item: { lastAttemptAt: string | null; review: { firstSeenAt: string | null; contactBefore: string | null } }): number | null {
+  const base = item.lastAttemptAt || item.review.firstSeenAt || item.review.contactBefore;
+  if (!base) return null;
+  const value = (Date.now() - Date.parse(base)) / 3_600_000;
+  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+}
+
+async function buildCallQueueItems(): Promise<Array<Record<string, any>>> {
     const dataset = await readReviewsFromAppsScript();
     const open = dataset.records.filter((review) => review.followupStatus !== 'مغلق');
     const tickets = open.map((review) => review.ticketNumber);
-    if (!tickets.length) return res.json({ items: [], attemptsHistory: [] });
+    if (!tickets.length) return [];
     const admin = getAdminClient();
     const chunks: string[][] = [];
     for (let index = 0; index < tickets.length; index += 80) chunks.push(tickets.slice(index, index + 80));
@@ -1550,7 +1616,7 @@ apiRouter.get('/calls/queue', requirePerm('page_calls'), async (req, res) => {
       attempts.push(...(attemptRows || []));
       assignments.push(...(assignmentRows || []));
     }
-    if (assignmentError) return sendError(res, 503, 'calls_unavailable', 'تعذر تحميل الإسنادات أو المحاولات.');
+    if (assignmentError) throw new Error('calls_unavailable');
     const names = await userNames([
       ...attempts.map((row) => row.performed_by),
       ...assignments.map((row) => row.assigned_to),
@@ -1564,7 +1630,7 @@ apiRouter.get('/calls/queue', requirePerm('page_calls'), async (req, res) => {
     const assignmentByTicket = new Map(assignments.map((row) => [row.ticket_number, row]));
     const now = Date.now();
     const priority: Record<string, number> = { overdue: 0, due_soon: 1, on_track: 2, unknown: 3 };
-    let items = open.map((review) => {
+    const items = open.map((review) => {
       const list = attemptsByTicket.get(review.ticketNumber) || [];
       const last = list[list.length - 1];
       const assignment = assignmentByTicket.get(review.ticketNumber);
@@ -1581,19 +1647,127 @@ apiRouter.get('/calls/queue', requirePerm('page_calls'), async (req, res) => {
         assignment: assignment ? { userId: assignment.assigned_to, name: names.get(assignment.assigned_to) || 'حساب', updatedAt: assignment.updated_at } : null,
       };
     });
-    if (filter === 'mine') items = items.filter((item) => item.assignment?.userId === auth.userId);
-    else if (filter === 'unassigned') items = items.filter((item) => !item.assignment);
-    else if (filter === 'overdue') items = items.filter((item) => item.review.slaState === 'overdue');
-    else if (filter === 'callback') items = items.filter((item) => item.callbackAt && Date.parse(item.callbackAt) <= now && !item.answered);
-    else items = items.filter((item) => !item.answered);
     const rank = (value: string | null) => (value === 'عاجل' ? 0 : value === 'عادي' ? 1 : value === 'منخفض' ? 3 : 2);
     items.sort((a, b) => (rank(a.priority || a.suggestedPriority) - rank(b.priority || b.suggestedPriority))
       || (priority[a.review.slaState] - priority[b.review.slaState])
       || Date.parse(a.review.contactBefore || '') - Date.parse(b.review.contactBefore || '')
       || a.attemptsUsed - b.attemptsUsed);
-    return res.json({ items: items.slice(0, 200) });
+    return items.map((item) => ({ ...item, nextStep: nextStepFor(item as any), idleHours: idleHoursFor(item as any) }));
+
+}
+
+apiRouter.get('/calls/queue', requirePerm('page_calls'), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+    const now = Date.now();
+    let items = await buildCallQueueItems();
+    if (filter === 'mine') items = items.filter((item) => item.assignment?.userId === auth.userId);
+    else if (filter === 'unassigned') items = items.filter((item) => !item.assignment);
+    else if (filter === 'overdue') items = items.filter((item) => item.review.slaState === 'overdue');
+    else if (filter === 'callback') items = items.filter((item) => item.callbackAt && Date.parse(item.callbackAt) <= now && !item.answered);
+    else items = items.filter((item) => !item.answered);
+    return items.map((item) => ({ ...item, nextStep: nextStepFor(item as never), idleHours: idleHoursFor(item as never) }));
   } catch (error) {
     return sendSheetReadError(res, error);
+  }
+});
+
+apiRouter.get('/my-day', requirePerm('page_calls'), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const now = Date.now();
+    const items = await buildCallQueueItems();
+    const isMine = (item: any) => item.assignment?.userId === auth.userId;
+    const dayEnd = new Date(); dayEnd.setHours(23, 59, 59, 999);
+    const open = items.filter((item: any) => !item.answered && item.review.followupStatus !== 'مغلق');
+    const mine = open.filter(isMine);
+    const callbacksDue = open.filter((item: any) => item.callbackAt && Date.parse(item.callbackAt) <= dayEnd.getTime());
+    const stale = mine.filter((item: any) => (item.idleHours ?? 0) >= IDLE_HOURS);
+    const summarize = (item: any) => ({
+      ticketNumber: item.review.ticketNumber, store: item.review.store, priority: item.priority || item.suggestedPriority,
+      slaState: item.review.slaState, attemptsUsed: item.attemptsUsed, callbackAt: item.callbackAt, idleHours: item.idleHours,
+      nextStep: item.nextStep, answered: item.answered, assignedToMe: isMine(item), assignedName: item.assignment?.name || null,
+    });
+    return res.json({
+      generatedAt: new Date().toISOString(),
+      mine: mine.slice(0, 30).map(summarize),
+      callbacksDue: callbacksDue.slice(0, 30).map(summarize),
+      stale: stale.slice(0, 30).map(summarize),
+      counts: {
+        mine: mine.length,
+        callbacksDue: callbacksDue.length,
+        stale: stale.length,
+        overdue: open.filter((item: any) => item.review.slaState === 'overdue').length,
+        unassigned: open.filter((item: any) => !item.assignment).length,
+      },
+    });
+  } catch (error) {
+    return sendSheetReadError(res, error);
+  }
+});
+
+async function myCallStats(userId: string) {
+  const admin = getAdminClient();
+  const since = new Date(Date.now() - 14 * 86_400_000).toISOString();
+  const { data, error } = await admin.from('call_attempts')
+    .select('outcome,attempted_at,ticket_number').eq('performed_by', userId).gte('attempted_at', since).order('attempted_at', { ascending: false }).limit(2000);
+  if (error) throw new Error('stats_unavailable');
+  const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
+  const weekStart = Date.now() - 7 * 86_400_000;
+  const rows = (data || []) as Array<{ outcome: string; attempted_at: string; ticket_number: string }>;
+  const tally = (list: typeof rows) => ({
+    total: list.length,
+    answered: list.filter((row) => row.outcome === 'answered').length,
+    noAnswer: list.filter((row) => row.outcome === 'no_answer').length,
+    callbacks: list.filter((row) => row.outcome === 'callback_requested').length,
+    tickets: new Set(list.map((row) => row.ticket_number)).size,
+  });
+  const daily = Array.from({ length: 14 }, (_, index) => {
+    const day = new Date(Date.now() - (13 - index) * 86_400_000);
+    const key = day.toISOString().slice(0, 10);
+    return { day: key, count: rows.filter((row) => row.attempted_at.slice(0, 10) === key).length };
+  });
+  return {
+    today: tally(rows.filter((row) => Date.parse(row.attempted_at) >= startOfDay.getTime())),
+    week: tally(rows.filter((row) => Date.parse(row.attempted_at) >= weekStart)),
+    daily,
+  };
+}
+
+apiRouter.get('/my-stats', requirePerm('page_calls'), async (req, res) => {
+  try {
+    const stats = await myCallStats(authOf(req).userId);
+    let closedWeek = 0;
+    try {
+      const auth = authOf(req);
+      const dataset = await readReviewsFromAppsScript();
+      const since = Date.now() - 7 * 86_400_000;
+      closedWeek = dataset.records.filter((review) => review.followupStatus === 'مغلق'
+        && review.contactedBy && review.contactedBy.trim() === auth.profile.fullName.trim()
+        && review.contactBefore && Date.parse(review.contactBefore) >= since).length;
+    } catch { closedWeek = 0; }
+    return res.json({ ...stats, closedWeek });
+  } catch {
+    return sendError(res, 503, 'stats_unavailable', 'تعذر تحميل إنجازك.');
+  }
+});
+
+apiRouter.post('/my-stats/send-weekly', requirePerm('page_calls'), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const stats = await myCallStats(auth.userId);
+    const accounts = await activeAccounts();
+    const managers = recipientsForRoles(accounts, ['quality_manager', 'system_admin', 'company_manager']).filter((id) => id !== auth.userId);
+    if (!managers.length) return sendError(res, 409, 'no_managers', 'لا يوجد مدير أو مدير جودة لاستقبال الملخص.');
+    const text = `ملخص أسبوعي من ${auth.profile.fullName}: ${stats.week.total} محاولة اتصال على ${stats.week.tickets} تذكرة · تم الرد ${stats.week.answered} · لم يرد ${stats.week.noAnswer} · طلب إعادة الاتصال ${stats.week.callbacks}.`;
+    const count = await deliverNotifications([{
+      type: 'weekly_digest', title: 'ملخص إنجاز أسبوعي', message: text, severity: 'info',
+      recipients: managers, createdBy: auth.userId, dedupeKey: `weekly:${auth.userId}:${new Date().toISOString().slice(0, 10)}`,
+    }]);
+    return res.json({ ok: true, sent: count, message: count ? `أُرسل ملخصك لـ${count} من الإدارة.` : 'أرسلت الملخص اليوم مسبقاً.' });
+  } catch {
+    return sendError(res, 503, 'stats_unavailable', 'تعذر إرسال الملخص.');
   }
 });
 

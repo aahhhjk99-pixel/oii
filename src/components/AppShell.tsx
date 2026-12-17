@@ -2,12 +2,13 @@ import { Suspense, useEffect, useMemo, useState } from 'react';
 import { getLang, setLang } from '../lib/i18n';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, BarChart3, Bell, KeySquare, Languages, ClipboardList, FileClock, LayoutDashboard,
+  Activity, BarChart3, Bell, BookOpen, KeySquare, Languages, ClipboardList, FileClock, LayoutDashboard,
   LogOut, Menu, Phone, Settings, ShieldCheck, Star, Users, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type { SystemRole } from '../domain/types';
 import { apiFetch } from '../lib/api';
+import { CallbackAlerts } from './CallbackAlerts';
 import { LoadingState } from './ui';
 
 
@@ -34,6 +35,7 @@ function useUnreadAlerts(token?: string, role?: SystemRole) {
 const routeChunkLoaders: Record<string, () => Promise<unknown>> = {
   '/': () => import('../pages/DashboardPage'),
   '/reviews': () => import('../pages/ReviewsPage'),
+  '/help': () => import('../pages/HelpPage'),
   '/alerts': () => import('../pages/OperationalPages'),
   '/reports': () => import('../pages/OperationalPages'),
   '/calls': () => import('../pages/OperationalPages'),
@@ -63,6 +65,7 @@ const navigation = [
   { to: '/preferences', label: 'تفضيلات الإشعارات', icon: Bell, perm: 'page_preferences' },
   { to: '/audit', label: 'سجل التدقيق', icon: ShieldCheck, perm: 'page_audit' },
   { to: '/users', label: 'إدارة الحسابات', icon: Users, perm: 'page_users' },
+  { to: '/help', label: 'دليل الاستخدام', icon: BookOpen, perm: 'page_help' },
   { to: '/access', label: 'المجموعات والصلاحيات', icon: KeySquare, perm: 'page_access' },
   { to: '/settings', label: 'الإعدادات', icon: Settings, perm: 'page_settings' },
 ] as const;
@@ -70,7 +73,7 @@ const navigation = [
 const pageTitles: Array<[string, string]> = [
   ['/reviews/', 'تفاصيل التقييم'], ['/reviews', 'التقييمات'], ['/calls', 'الاتصالات ومحاولات المتابعة'], ['/alerts', 'الإشعارات'],
   ['/reports', 'التقارير'], ['/performance', 'لوحة الأداء'], ['/preferences', 'تفضيلات الإشعارات'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'],
-  ['/users', 'إدارة الحسابات'], ['/access', 'المجموعات والصلاحيات'], ['/settings', 'الإعدادات'], ['/', 'لوحة التحكم'],
+  ['/help', 'دليل الاستخدام'], ['/users', 'إدارة الحسابات'], ['/access', 'المجموعات والصلاحيات'], ['/settings', 'الإعدادات'], ['/', 'لوحة التحكم'],
 ];
 
 export function AppShell() {
@@ -129,6 +132,7 @@ export function AppShell() {
         </div>
       </aside>
 
+      <CallbackAlerts />
       {mobileMenuOpen && <button className="mobile-scrim" aria-label="إغلاق القائمة" onClick={() => setMobileMenuOpen(false)} />}
 
       <div className="main-column">

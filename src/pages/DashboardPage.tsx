@@ -10,6 +10,8 @@ import { PageHeading, Panel, StatCard, Notice, EmptyState, LoadingState, StatusB
 import { useAuth } from '../contexts/AuthContext';
 import { ApiError, apiFetch, formatNumber } from '../lib/api';
 import type { DashboardMetrics, SyncStatus } from '../types';
+import { MyDayPanel, MyStatsPanel } from '../components/MyDayPanel';
+import { useCan } from '../lib/access';
 
 interface DashboardResponse {
   metrics: DashboardMetrics;
@@ -102,6 +104,8 @@ export function DashboardPage() {
           <div className="legend-line"><span className="legend-dot legend-purple" /> جديد <span className="legend-dot legend-gold" /> مهلة تقترب <span className="legend-dot legend-red" /> متأخر</div>
         </Panel>
       </div>
+
+      <div className="dashboard-columns"><MyDayPanel /><MyStatsPanel /></div>
 
       <div className="dashboard-lower-grid">
         <Panel title="الحالات التي تحتاج متابعة" subtitle="أولوية اليوم حسب قواعد العمل" action={<Link to="/reviews" className="text-link">كل الحالات <ArrowLeft size={14} /></Link>}>

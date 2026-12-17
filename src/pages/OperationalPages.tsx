@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom';
 import {
   AlertOctagon, AlertTriangle, Bell, BellRing, Check, CheckCheck, ClipboardList, Clock3, FileClock, FileText,
-  BarChart3, Gauge, History, LockKeyhole, LogOut, Phone, PhoneCall, PhoneOff, Plus, Printer, RefreshCw, Send, ShieldCheck, Table2, Trash2, UserCheck, UserRound, Users, Pencil, KeySquare,
+  BarChart3, Gauge, History, LockKeyhole, LogOut, Phone, PhoneCall, PhoneOff, Plus, Printer, RefreshCw, Send, ShieldCheck, Table2, Trash2, UserCheck, UserRound, Users, Pencil, KeySquare, ArrowRight,
 } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
@@ -381,6 +381,12 @@ function QueueCard({ item, token, canAssign, directory, onDone }: {
           {review.badReviews30Days !== null && <span>{formatNumber(review.badReviews30Days)} تقييمات سيئة / 30 يوماً</span>}
         </div>
         {review.ticketSubject && <p className="queue-subject">{review.ticketSubject}</p>}
+        {item.nextStep && item.nextStep.tone !== 'done' && (
+          <div className={`next-step-chip next-step-${item.nextStep.tone}`} title={item.nextStep.detail}>
+            <ArrowRight size={13} /> <b>{item.nextStep.step}</b> <span>{item.nextStep.detail}</span>
+          </div>
+        )}
+        {(item.idleHours ?? 0) >= 24 && <span className="idle-chip">بلا حركة {item.idleHours} ساعة</span>}
       </div>
       <div className="queue-card-side">
         <AttemptsProgress used={item.attemptsUsed} />
