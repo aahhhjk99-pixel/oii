@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EXPECTED_REVIEW_HEADERS, parseReviewSheetPayload, ReviewSheetError } from '../../server/review-reader.ts';
+import { NAWRAS_REVIEW_TAB, NAWRAS_SPREADSHEET_ID, type AppsScriptReadPayload } from '../../server/apps-script-bridge.ts';
+
+const row = (values: unknown[] = [], display: string[] = []) => ({
+  values: Array.from({ length: 21 }, (_, index) => values[index] ?? ''),
+  display: Array.from({ length: 21 }, (_, index) => display[index] ?? String(values[index] ?? '')),
+});
+
+function payload(rows: Array<{ values: unknown[]; display: string[] }>): AppsScriptReadPayload {
+  return {
+    ok: true,
+    spreadsheetId: NAWRAS_SPREADSHEET_ID,
+    tabName: NAWRAS_REVIEW_TAB,
+    values: [Array.from(EXPECTED_REVIEW_HEADERS), ...rows.map((item) => item.values)],
+    displayValues: [Array.from(EXPECTED_REVIEW_HEADERS), ...rows.map((item) => item.display)],
+    rowsSeen: rows.length,
+    writeEnabled: false,
+  };
+}
+
+test('maps columns A:U into read-only review fields and preserves formatted ticket identifiers', () => {
+  const record = row(
+    ['2026-12-16T10:00:00.000Z', 7, 23, 'متجر النورس', 'توصيل', 'تأخر الطلب', 'موظف دعم', 1, 2, '2026-12-18T10:00:00.000Z', '', '', '', '', '', '', '', '', '', '', ''],
+    ['16/12/2026', '0007', '0023', 'متجر النورس', 'توصيل', 'تأخر الطلب', 'موظف دعم', '1', '2', '18/12/2026', '', '', '', '', '', '', '', '', '', '', ''],
+  );
+  const result = parseReviewSheetPayload(payload([record]), '2026-12-16T12:00:00.000Z');
+  assert.equal(result.records.length, 1);
+  assert.equal(result.records[0]?.ticketNumber, '0007');
+  assert.equal(result.records[0]?.orderCode, '0023');
+  assert.equal(result.records[0]?.store, 'متجر النورس');
+  assert.equal(result.records[0]?.stars, 1);
+  assert.equal(result.records[0]?.badReviews30Days, 2);
+  assert.equal(result.records[0]?.closedAt, '2026-12-16T10:00:00.000Z');
+  assert.equal(result.records[0]?.firstSeenAt, null);
+  assert.equal(result.records[0]?.arrivalTimeKnown, false);
+  assert.deepEqual(result.followupDisplayValuesByTicket.get('0007'), {
+    K: '', L: '', M: '', N: '', O: '', P: '', Q: '', R: '', S: '', T: '', U: '',
+  });
+});
+
+test('excludes every duplicated ticket and rows missing the ticket number', () => {
+  const repeated = row(['', 'T-1'], ['', 'T-1']);
+  const repeated2 = row(['', 'T-1'], ['', 'T-1']);
+  const missing = row(['', '', '', 'متجر بلا رقم'], ['', '', '', 'متجر بلا رقم']);
+  const safe = row(['', 'T-2'], ['', 'T-2']);
+  const result = parseReviewSheetPayload(payload([repeated, repeated2, missing, safe]), '2026-12-16T12:00:00.000Z');
+  assert.deepEqual(result.duplicateTickets, ['T-1']);
+  assert.equal(result.missingTicketCount, 1);
+  assert.deepEqual(result.records.map((item) => item.ticketNumber), ['T-2']);
+  assert.equal(result.rowsSeen, 4);
+  assert.equal(result.rowsAccepted, 1);
+  assert.equal(result.rowsRejected, 3);
+  assert.equal(result.followupDisplayValuesByTicket.has('T-1'), false);
+  assert.equal(result.followupDisplayValuesByTicket.has('T-2'), true);
+});
+
+test('fails closed if an expected header changes', () => {
+  const base = payload([]);
+  const badHeaders = { ...base, displayValues: [['تاريخ مختلف', ...base.displayValues[0]!.slice(1)]] };
+  assert.throws(() => parseReviewSheetPayload(badHeaders), (error) => error instanceof ReviewSheetError && error.code === 'sheet_layout_mismatch');
+});
+
+test('reads the source whether the independent Apps Script write gate is enabled or disabled', () => {
+  const base = payload([]);
+  for (const writeEnabled of [false, true]) {
+    const result = parseReviewSheetPayload({ ...base, writeEnabled });
+    assert.equal(result.rowsSeen, 0);
+    assert.equal(result.appsScriptWriteEnabled, writeEnabled);
+  }
+});

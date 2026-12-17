@@ -1,0 +1,176 @@
+import { assessContactSla } from '../src/domain/sla';
+import { inspectTicketIdentities, normalizeTicketNumber } from '../src/domain/tickets';
+import type { Review } from '../src/types';
+import {
+  NAWRAS_REVIEW_TAB,
+  NAWRAS_SPREADSHEET_ID,
+  SHEET_COLUMN_COUNT,
+  type AppsScriptReadPayload,
+} from './apps-script-bridge';
+
+export const EXPECTED_REVIEW_HEADERS = [
+  'تاريخ الإغلاق',
+  'رقم التذكرة',
+  'كود الطلبية',
+  'المتجر',
+  'التصنيف',
+  'موضوع التذكرة',
+  'موظف الدعم اللي قفلها',
+  'التقييم (نجوم)',
+  'تقييمات سيئة للمتجر خلال 30 يوم',
+  'الاتصال قبل',
+  'تاريخ ووقت الاتصال',
+  'حالة الاتصال',
+  'سبب عدم الرضا',
+  'الجهة المسؤولة',
+  'المشكلة قائمة؟',
+  'الإجراء المتخذ',
+  'الرضا بعد الاتصال',
+  'وضع التاجر',
+  'ملاحظات التاجر (بكلامه)',
+  'الحالة',
+  'الموظف اللي اتصل',
+] as const;
+
+export class ReviewSheetError extends Error {
+  constructor(readonly code: 'sheet_layout_mismatch' | 'sheet_payload_invalid') {
+    super(code);
+    this.name = 'ReviewSheetError';
+  }
+}
+
+export interface ReviewDataset {
+  records: Review[];
+  allRecords: Review[];
+  duplicateTickets: string[];
+  missingTicketCount: number;
+  rowsSeen: number;
+  rowsAccepted: number;
+  rowsRejected: number;
+  syncedAt: string;
+  appsScriptWriteEnabled: boolean;
+  followupDisplayValuesByTicket: Map<string, Record<string, string>>;
+}
+
+export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: string | Date = new Date()): ReviewDataset {
+  if (payload.spreadsheetId !== NAWRAS_SPREADSHEET_ID
+    || payload.tabName !== NAWRAS_REVIEW_TAB
+    || typeof payload.writeEnabled !== 'boolean'
+    || !Array.isArray(payload.values)
+    || !Array.isArray(payload.displayValues)
+    || payload.values.length !== payload.displayValues.length
+    || payload.values.some((row) => !Array.isArray(row) || row.length !== SHEET_COLUMN_COUNT)
+    || payload.displayValues.some((row) => !Array.isArray(row) || row.length !== SHEET_COLUMN_COUNT)) {
+    throw new ReviewSheetError('sheet_payload_invalid');
+  }
+
+  const actualHeaders = payload.displayValues[0]?.map((cell) => String(cell ?? '').trim()) ?? [];
+  if (actualHeaders.length !== EXPECTED_REVIEW_HEADERS.length
+    || EXPECTED_REVIEW_HEADERS.some((header, index) => actualHeaders[index] !== header)) {
+    throw new ReviewSheetError('sheet_layout_mismatch');
+  }
+
+  const sourceRows = payload.values.slice(1)
+    .map((row, index) => ({ row, display: payload.displayValues[index + 1] }))
+    .filter(({ display }) => display.some((cell) => String(cell ?? '').trim() !== ''));
+  const allRecords = sourceRows.map(({ row, display }) => mapReviewRow(row, display, now));
+
+  const identityReport = inspectTicketIdentities(allRecords.map((record) => ({ ticketNumber: record.ticketNumber })));
+  const duplicates = new Set(identityReport.duplicateTicketNumbers);
+  const records = allRecords.filter((record) => {
+    const ticket = normalizeTicketNumber(record.ticketNumber);
+    return ticket !== null && !duplicates.has(ticket);
+  });
+  const followupDisplayValuesByTicket = new Map<string, Record<string, string>>();
+  for (const { display } of sourceRows) {
+    const ticket = normalizeTicketNumber(display[1] ?? '');
+    if (!ticket || duplicates.has(ticket)) continue;
+    followupDisplayValuesByTicket.set(ticket, Object.fromEntries(
+      display.slice(10, 21).map((value, index) => [String.fromCharCode(75 + index), String(value ?? '')]),
+    ));
+  }
+
+  const rowsSeen = allRecords.length;
+  return {
+    records,
+    allRecords,
+    duplicateTickets: identityReport.duplicateTicketNumbers,
+    missingTicketCount: identityReport.missingTicketCount,
+    rowsSeen,
+    rowsAccepted: records.length,
+    rowsRejected: rowsSeen - records.length,
+    syncedAt: now instanceof Date ? now.toISOString() : new Date(now).toISOString(),
+    appsScriptWriteEnabled: payload.writeEnabled,
+    followupDisplayValuesByTicket,
+  };
+}
+
+function mapReviewRow(row: unknown[], display: string[], now: string | Date): Review {
+  const closedAt = toDateText(row[0], display[0]);
+  const ticketNumber = display[1].trim();
+  const orderCode = display[2].trim();
+  const contactBefore = toDateText(row[9], display[9]);
+  const contactedAt = toDateText(row[10], display[10]);
+  const followupStatus = text(display[19]) || 'جديد';
+  const sla = assessContactSla({ legacyContactBefore: contactBefore, now });
+
+  return {
+    ticketNumber,
+    orderCode,
+    store: text(display[3]),
+    category: text(display[4]),
+    ticketSubject: text(display[5]),
+    supportEmployee: text(display[6]),
+    stars: toNumber(row[7], display[7]),
+    badReviews30Days: toNumber(row[8], display[8]),
+    closedAt,
+    contactBefore,
+    contactedAt,
+    connectionStatus: nullableText(display[11]),
+    dissatisfactionReason: nullableText(display[12]),
+    responsibleParty: nullableText(display[13]),
+    issueOngoing: nullableText(display[14]),
+    actionTaken: nullableText(display[15]),
+    satisfaction: nullableText(display[16]),
+    traderStatus: nullableText(display[17]),
+    traderNotes: nullableText(display[18]),
+    followupStatus,
+    contactedBy: nullableText(display[20]),
+    firstSeenAt: null,
+    arrivalTimeKnown: false,
+    slaState: sla.state,
+    operationalStatus: followupStatus !== 'مغلق' && contactBefore
+      ? 'بانتظار رد التاجر'
+      : followupStatus,
+  };
+}
+
+function text(value: unknown): string {
+  return value === null || value === undefined ? '' : String(value).trim();
+}
+
+function nullableText(value: unknown): string | null {
+  const normalized = text(value);
+  return normalized || null;
+}
+
+function toDateText(value: unknown, display: string): string | null {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString();
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return display.trim() || String(value);
+  return display.trim() || null;
+}
+
+function toNumber(value: unknown, display: string): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  const normalized = text(value) || normalizeNumerals(display).replace(/[٬,\s]/g, '').replace('٫', '.');
+  if (!normalized) return null;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function normalizeNumerals(value: string): string {
+  return value
+    .replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+    .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)));
+}

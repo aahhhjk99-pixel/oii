@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { authorizeAction, requireAction } from "../../src/domain/access-control.ts";
+import { authorizeAction, requireAction, reviewActionContext } from "../../src/domain/access-control.ts";
 import type { Actor } from "../../src/domain/types.ts";
 
 const actor = (role: Actor["role"], active = true): Actor => ({ role, active });
@@ -31,6 +31,22 @@ test("quality manager writes require escalated or repeated case context", () => 
   });
   assert.equal(authorizeAction(actor("quality_manager"), "followup.update", { badReviewsInThirtyDays: 2 }).allowed, true);
   assert.equal(authorizeAction(actor("quality_manager"), "calls.record", { escalated: true }).allowed, true);
+});
+
+test("quality scope derives escalation and repeat count from the current review", () => {
+  assert.deepEqual(reviewActionContext({ actionTaken: "لا يوجد إجراء", traderStatus: "مستمر", badReviews30Days: 1 }), {
+    escalated: false,
+    badReviewsInThirtyDays: 1,
+  });
+  assert.equal(authorizeAction(actor("quality_manager"), "followup.update", reviewActionContext({
+    actionTaken: "اعتذار وتوضيح", traderStatus: "مستمر", badReviews30Days: 1,
+  })).allowed, false);
+  assert.equal(authorizeAction(actor("quality_manager"), "followup.update", reviewActionContext({
+    actionTaken: "تصعيد لمدير الجودة", traderStatus: "مستمر", badReviews30Days: 1,
+  })).allowed, true);
+  assert.equal(authorizeAction(actor("quality_manager"), "followup.update", reviewActionContext({
+    actionTaken: "لا يوجد إجراء", traderStatus: "مستمر", badReviews30Days: 2,
+  })).allowed, true);
 });
 
 test("inactive and missing actors are denied before action dispatch", () => {

@@ -15,7 +15,9 @@ export interface PublicConfig {
   supabaseConfigured: boolean;
   bootstrapConfigured: boolean;
   sheetsReadConfigured: boolean;
-  sheetsWriteEnabled: false;
+  sheetsSupabaseWriteEnabled: boolean;
+  sheetsAppsScriptWriteEnabled: boolean | null;
+  sheetsWriteEnabled: boolean;
   appMode: 'unconfigured' | 'preview' | 'connected';
 }
 
@@ -91,8 +93,8 @@ export interface DashboardMetrics {
   overdueReviews: number;
   urgentReviews: number;
   waitingForMerchant: number;
-  callsToday: number;
-  unansweredCalls: number;
+  callsToday: number | null;
+  unansweredCalls: number | null;
   closureRate: number;
   topStores: Array<{ store: string; count: number }>;
   repeatedStores: Array<{ store: string; count: number }>;

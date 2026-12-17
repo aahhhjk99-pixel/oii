@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Check, Clock3, FileText, History, LoaderCircle, Phone, ShieldAlert, Star } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
@@ -9,7 +9,9 @@ import type { CallAttempt, Review } from '../types';
 
 interface ReviewDetailResponse {
   review: Review;
+  expectedValues: Record<keyof FollowupForm, string | null>;
   calls: CallAttempt[];
+  callsAvailable?: boolean;
   duplicateTicket: boolean;
 }
 interface ScriptResponse {
@@ -34,19 +36,41 @@ type FollowupForm = {
   contactedBy: string;
 };
 
+interface PendingWrite {
+  requestId: string;
+  changes: Partial<Record<keyof FollowupForm, string | null>>;
+  expectedValues: Partial<Record<keyof FollowupForm, string | null>>;
+}
+
 const baseForm: FollowupForm = {
   contactedAt: '', connectionStatus: '', dissatisfactionReason: '', responsibleParty: '',
   issueOngoing: '', actionTaken: '', satisfaction: '', traderStatus: '', traderNotes: '',
   followupStatus: '', contactedBy: '',
 };
 
+function reviewToForm(review: Review): FollowupForm {
+  return {
+    contactedAt: review.contactedAt || '',
+    connectionStatus: review.connectionStatus || '',
+    dissatisfactionReason: review.dissatisfactionReason || '',
+    responsibleParty: review.responsibleParty || '',
+    issueOngoing: review.issueOngoing || '',
+    actionTaken: review.actionTaken || '',
+    satisfaction: review.satisfaction || '',
+    traderStatus: review.traderStatus || '',
+    traderNotes: review.traderNotes || '',
+    followupStatus: review.followupStatus || '',
+    contactedBy: review.contactedBy || '',
+  };
+}
+
 export function ReviewDetailPage() {
   const { ticketNumber = '' } = useParams();
-  const { session, profile } = useAuth();
-  const navigate = useNavigate();
+  const { session, profile, config } = useAuth();
   const [detail, setDetail] = useState<ReviewDetailResponse | null>(null);
   const [script, setScript] = useState<ScriptResponse | null>(null);
   const [form, setForm] = useState<FollowupForm>(baseForm);
+  const [pendingWrite, setPendingWrite] = useState<PendingWrite | null>(null);
   const [callOutcome, setCallOutcome] = useState('no_answer');
   const [callNotes, setCallNotes] = useState('');
   const [callbackAt, setCallbackAt] = useState('');
@@ -54,6 +78,7 @@ export function ReviewDetailPage() {
   const [success, setSuccess] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+  const writeEnabled = Boolean(config?.sheetsWriteEnabled);
 
   useEffect(() => {
     let alive = true;
@@ -65,19 +90,8 @@ export function ReviewDetailPage() {
       if (!alive) return;
       setDetail(response);
       setScript(callScript);
-      setForm({
-        contactedAt: response.review.contactedAt || '',
-        connectionStatus: response.review.connectionStatus || '',
-        dissatisfactionReason: response.review.dissatisfactionReason || '',
-        responsibleParty: response.review.responsibleParty || '',
-        issueOngoing: response.review.issueOngoing || '',
-        actionTaken: response.review.actionTaken || '',
-        satisfaction: response.review.satisfaction || '',
-        traderStatus: response.review.traderStatus || '',
-        traderNotes: response.review.traderNotes || '',
-        followupStatus: response.review.followupStatus || '',
-        contactedBy: response.review.contactedBy || '',
-      });
+      setForm(reviewToForm(response.review));
+      setPendingWrite(null);
       setError(null);
     }).catch((reason) => {
       if (!alive) return;
@@ -92,11 +106,10 @@ export function ReviewDetailPage() {
 
   async function saveFollowup(event: FormEvent) {
     event.preventDefault();
-    if (!detail) return;
+    if (!detail || !writeEnabled) return;
     setBusy(true);
     setSuccess('');
     setError(null);
-    const changes: Record<string, string> = {};
     const mapping: Array<[keyof FollowupForm, keyof Review]> = [
       ['contactedAt', 'contactedAt'], ['connectionStatus', 'connectionStatus'],
       ['dissatisfactionReason', 'dissatisfactionReason'], ['responsibleParty', 'responsibleParty'],
@@ -104,26 +117,44 @@ export function ReviewDetailPage() {
       ['traderStatus', 'traderStatus'], ['traderNotes', 'traderNotes'],
       ['followupStatus', 'followupStatus'], ['contactedBy', 'contactedBy'],
     ];
-    for (const [field, reviewField] of mapping) {
-      const next = form[field];
-      const previous = detail.review[reviewField] as string | null;
-      if (next !== (previous || '')) changes[field] = next;
-    }
-    if (Object.keys(changes).length === 0) {
-      setSuccess('ما فيش تغييرات جديدة للحفظ.');
-      setBusy(false);
-      return;
+    let payload = pendingWrite;
+    if (!payload) {
+      const changes: PendingWrite['changes'] = {};
+      const expectedValues: PendingWrite['expectedValues'] = {};
+      for (const [field, reviewField] of mapping) {
+        const next = form[field];
+        const previous = detail.review[reviewField] as string | null;
+        if (next !== (previous || '')) {
+          changes[field] = next;
+          expectedValues[field] = detail.expectedValues[field] ?? null;
+        }
+      }
+      if (Object.keys(changes).length === 0) {
+        setSuccess('ما فيش تغييرات جديدة للحفظ.');
+        setBusy(false);
+        return;
+      }
+      payload = { requestId: crypto.randomUUID(), changes, expectedValues };
+      setPendingWrite(payload);
     }
     try {
       const result = await apiFetch<{ status: string; message: string }>(
         `/api/reviews/${encodeURIComponent(ticketNumber)}/updates`, session?.access_token,
-        { method: 'POST', body: JSON.stringify({ requestId: crypto.randomUUID(), changes }) },
+        { method: 'POST', body: JSON.stringify(payload) },
       );
+      setPendingWrite(null);
       setSuccess(result.message || 'تم حفظ التحديث.');
-      const fresh = await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token);
-      setDetail(fresh);
+      try {
+        const fresh = await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token);
+        setDetail(fresh);
+        setForm(reviewToForm(fresh.review));
+      } catch {
+        setError(new ApiError('تم تأكيد الحفظ، لكن تعذر تحديث العرض. أعد تحميل الصفحة لمراجعة القيم.', 0, 'refresh_after_write_failed'));
+      }
     } catch (reason) {
-      setError(reason instanceof ApiError ? reason : new ApiError('تعذر حفظ التحديث.', 0));
+      const failure = reason instanceof ApiError ? reason : new ApiError('تعذر حفظ التحديث.', 0);
+      setError(failure);
+      if (failure.status > 0 && failure.status < 500 && failure.code !== 'write_in_progress') setPendingWrite(null);
     } finally {
       setBusy(false);
     }
@@ -131,7 +162,7 @@ export function ReviewDetailPage() {
 
   async function recordAttempt(event: FormEvent) {
     event.preventDefault();
-    if (!detail) return;
+    if (!detail || !detail.callsAvailable) return;
     setBusy(true);
     setSuccess('');
     setError(null);
@@ -169,6 +200,7 @@ export function ReviewDetailPage() {
 
   const review = detail.review;
   const editorAllowed = ['system_admin', 'review_agent', 'quality_manager'].includes(profile?.role || '');
+  const callsEnabled = Boolean(detail.callsAvailable);
 
   return (
     <div className="page-stack">
@@ -203,8 +235,10 @@ export function ReviewDetailPage() {
             </div>
           </Panel>
 
-          <Panel title="تسجيل محاولة اتصال" subtitle="كل محاولة تُحفظ منفصلة في سجل الاتصالات">
+          <Panel title="تسجيل محاولة اتصال" subtitle="سجل المكالمات مستقل عن كتابة حقول المتابعة إلى الشيت">
+            {!callsEnabled && <Notice title="سجل المكالمات غير مفعّل" tone="warning">تفعيل كتابة K:U لا يفعّل تسجيل المحاولات. مسار سجل المكالمات ما زال مغلقاً ولم يُحفظ أي اتصال.</Notice>}
             <form onSubmit={recordAttempt} className="form-grid">
+              <fieldset className="action-fields" disabled={busy || !editorAllowed || !callsEnabled || detail.duplicateTicket}>
               <FormField label="نتيجة المحاولة" required>
                 <select value={callOutcome} onChange={(event) => setCallOutcome(event.target.value)}>
                   <option value="no_answer">لم يرد</option>
@@ -219,14 +253,18 @@ export function ReviewDetailPage() {
               <FormField label="ملاحظات المحاولة" hint="لا تسجل وعداً بتعويض أو مبلغ." >
                 <textarea rows={3} maxLength={1000} value={callNotes} onChange={(event) => setCallNotes(event.target.value)} placeholder="ملخص مختصر لما حدث…" />
               </FormField>
-              <div className="form-actions"><button className="button button-primary" disabled={busy || !editorAllowed || detail.duplicateTicket}>{busy ? <LoaderCircle className="spin" size={16} /> : <Phone size={16} />} تسجيل المحاولة</button><span className="form-microcopy">الكتابة للشيت غير مفعّلة حالياً.</span></div>
+              <div className="form-actions"><button className="button button-primary" disabled={busy || !callsEnabled}>{busy ? <LoaderCircle className="spin" size={16} /> : <Phone size={16} />} تسجيل المحاولة</button><span className="form-microcopy">يلزم تفعيل مستقل لهذا السجل؛ كتابة K:U لا تفتحه.</span></div>
+              </fieldset>
             </form>
           </Panel>
 
-          <Panel title="حقول المتابعة" subtitle="يمكن تعديل K:U فقط؛ تُرسل الخلايا المتغيرة بعد التحقق من التعارض.">
+          <Panel title="حقول المتابعة" subtitle="التحديث الجزئي يقتصر على خلايا K:U؛ كل قيمة تُقارن بخط أساس القراءة قبل الكتابة.">
             {!editorAllowed && <Notice title="صلاحية قراءة فقط" tone="info">حسابك لا يملك صلاحية تعديل حقول المتابعة.</Notice>}
+            {!writeEnabled && <Notice title="الحفظ متوقف حالياً" tone="warning">القراءة للعرض فقط. A:J لا تتغير؛ الكتابة تبقى مغلقة حتى نجاح اختبار المصدر وتفعيلها من مدير النظام.</Notice>}
+            {pendingWrite && <Notice title="طلب معلّق لإعادة المحاولة" tone="warning">الحقول مقفلة حتى نعيد إرسال نفس الطلب ومعرّف العملية والقيم الأصلية؛ لا تغيّرها قبل حسم نتيجة الطلب.</Notice>}
             {!detail.duplicateTicket && (
               <form onSubmit={saveFollowup} className="form-grid followup-form">
+                <fieldset className="action-fields" disabled={busy || !editorAllowed || !writeEnabled || detail.duplicateTicket || Boolean(pendingWrite)}>
                 <FormField label="تاريخ ووقت الاتصال"><input type="datetime-local" value={toLocalInput(form.contactedAt)} onChange={(event) => update('contactedAt', event.target.value ? new Date(event.target.value).toISOString() : '')} /></FormField>
                 <ListSelect label="حالة الاتصال" value={form.connectionStatus} values={SHEET_LISTS.connectionStatus} onChange={(v) => update('connectionStatus', v)} />
                 <ListSelect label="سبب عدم الرضا" value={form.dissatisfactionReason} values={SHEET_LISTS.dissatisfactionReason} onChange={(v) => update('dissatisfactionReason', v)} />
@@ -237,8 +275,9 @@ export function ReviewDetailPage() {
                 <ListSelect label="وضع التاجر" value={form.traderStatus} values={SHEET_LISTS.traderStatus} onChange={(v) => update('traderStatus', v)} />
                 <ListSelect label="حالة المتابعة" value={form.followupStatus} values={SHEET_LISTS.followupStatus} onChange={(v) => update('followupStatus', v)} />
                 <FormField label="الموظف الذي اتصل"><input value={form.contactedBy} onChange={(event) => update('contactedBy', event.target.value)} maxLength={160} /></FormField>
-                <div className="form-field field-wide"><FormField label="ملاحظات التاجر بكلامه" hint="لا تُدخل بيانات مالية أو وعوداً غير مصرح بها."><textarea rows={4} value={form.traderNotes} onChange={(event) => update('traderNotes', event.target.value)} maxLength={3000} placeholder="اكتب الملاحظة كما قالها التاجر…" /></FormField></div>
-                <div className="form-actions field-wide"><button type="submit" className="button button-primary" disabled={busy || !editorAllowed}>{busy ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />} حفظ التغييرات</button><span className="form-microcopy">لا يمكن حذف التقييم أو تعديل A:J.</span></div>
+                <div className="form-field field-wide"><FormField label="ملاحظات التاجر وخطة المتابعة" hint="إذا ظلت المشكلة قائمة، دوّن هنا الخطوة التالية. لا تُدخل بيانات مالية أو وعوداً غير مصرح بها."><textarea rows={4} value={form.traderNotes} onChange={(event) => update('traderNotes', event.target.value)} maxLength={3000} placeholder="اكتب ملاحظة التاجر وخطوة المتابعة عند الحاجة…" /></FormField></div>
+                </fieldset>
+                <div className="form-actions field-wide"><button type="submit" className="button button-primary" disabled={busy || !editorAllowed || !writeEnabled || detail.duplicateTicket}>{busy ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />} {pendingWrite ? 'إعادة محاولة الطلب نفسه' : 'حفظ التغييرات'}</button><span className="form-microcopy">لا يمكن حذف التقييم أو تعديل A:J.</span></div>
               </form>
             )}
           </Panel>
@@ -257,7 +296,8 @@ export function ReviewDetailPage() {
               <EmptyState icon={<FileText size={22} />} title="نص السكربت غير متاح بعد" description="سيظهر النص الأصلي كما هو بعد توصيل قراءة الشيت أو تضمينه من النسخة التي جرى فحصها." />
             )}
           </Panel>
-          <Panel title="سجل المحاولات" subtitle="توثيق داخلي لا يُستبدل بآخر نتيجة في الشيت">
+          <Panel title="سجل المحاولات" subtitle="توثيق داخلي مستقل عن آخر نتيجة في الشيت">
+            {detail.callsAvailable === false && <Notice title="سجل الاتصالات غير مهيأ" tone="warning">لم تُحمّل أي محاولات؛ قاعدة التشغيل لم تُجهز بعد، لذلك لا نفسر غياب السجل على أنه عدم وجود اتصالات.</Notice>}
             {detail.calls.length ? (
               <div className="call-timeline">
                 {detail.calls.map((attempt) => (
@@ -267,7 +307,7 @@ export function ReviewDetailPage() {
                   </div>
                 ))}
               </div>
-            ) : <EmptyState icon={<History size={22} />} title="ما فيش محاولات مسجلة" description="ستظهر كل محاولة هنا بعد اتصال الخادم بقاعدة التشغيل." />}
+            ) : detail.callsAvailable === false ? null : <EmptyState icon={<History size={22} />} title="ما فيش محاولات مسجلة" description="ستظهر كل محاولة هنا بعد اتصال الخادم بقاعدة التشغيل." />}
           </Panel>
           <div className="privacy-card"><ShieldAlert size={18} /><p><strong>حماية المصدر</strong><span>لا نستخدم رقم الصف كهوية، ولا نرسل إلا حقول المتابعة المعتمدة.</span></p></div>
         </aside>

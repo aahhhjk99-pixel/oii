@@ -76,7 +76,7 @@ export function AppShell() {
         <div className="sidebar-bottom">
           <div className={`sync-mini ${config?.sheetsReadConfigured ? 'sync-connected' : ''}`}>
             <span className="sync-indicator" />
-            <div><strong>{config?.sheetsReadConfigured ? 'الشيت متصل' : 'الشيت غير مربوط'}</strong><small>{config?.sheetsReadConfigured ? 'قراءة فقط حتى الآن' : 'الربط يحتاج إعداداً'}</small></div>
+            <div><strong>{config?.sheetsReadConfigured ? 'الشيت متصل' : 'الشيت غير مربوط'}</strong><small>{config?.sheetsWriteEnabled ? 'كتابة K:U مفعّلة بالبوابتين' : config?.sheetsReadConfigured ? 'قراءة متاحة؛ الكتابة متوقفة' : 'الربط يحتاج إعداداً'}</small></div>
           </div>
           <button className="nav-item signout-button" onClick={handleSignOut}>
             <LogOut size={18} /><span>تسجيل الخروج</span>

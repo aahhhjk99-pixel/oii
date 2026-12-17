@@ -90,14 +90,14 @@ export function DashboardPage() {
             <div className="source-status-top">
               <span className={`source-status-icon ${data?.sync.status === 'succeeded' ? 'source-ok' : ''}`}><ShieldAlert size={21} /></span>
               <div><strong>ملف متابعة النورس</strong><small>صفحة «التقييمات السيئة»</small></div>
-              <StatusBadge value={config?.sheetsReadConfigured ? 'قراءة فقط' : 'غير مربوط'} />
+              <StatusBadge value={data?.sync.status === 'succeeded' || data?.sync.status === 'partial' ? 'قراءة مؤكدة' : config?.sheetsReadConfigured ? 'إعداد موجود' : 'غير مربوط'} />
             </div>
             <div className="source-status-meta">
               <div><span>آخر مزامنة ناجحة</span><strong>{data?.sync.lastSuccessAt ? new Date(data.sync.lastSuccessAt).toLocaleString('ar-LY') : '—'}</strong></div>
               <div><span>الصفوف المقبولة</span><strong>{data ? formatNumber(data.sync.rowsAccepted) : '—'}</strong></div>
               <div><span>تذاكر مكررة</span><strong className={data?.duplicateTickets.length ? 'text-danger' : ''}>{data ? formatNumber(data.duplicateTickets.length) : '—'}</strong></div>
             </div>
-            {!config?.sheetsReadConfigured && <p className="source-status-note">اتصال جلسة البناء لا ينتقل تلقائياً إلى الخادم. لم يتم تفعيل المزامنة أو تعديل الشيت.</p>}
+            {!config?.sheetsReadConfigured && <p className="source-status-note">لم تُضف إعدادات Apps Script إلى الخادم بعد. لم يتم تفعيل كتابة أو تعديل الشيت.</p>}
           </div>
           <div className="legend-line"><span className="legend-dot legend-purple" /> جديد <span className="legend-dot legend-gold" /> مهلة تقترب <span className="legend-dot legend-red" /> متأخر</div>
         </Panel>

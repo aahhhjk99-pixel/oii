@@ -33,6 +33,8 @@ export interface ReviewRecord {
   ticketNumber: string | number | null | undefined;
   store?: string | null;
   reviewDate?: string | null;
+  /** Source column I: reported count of poor reviews for the store in the last 30 days. */
+  badReviews30Days?: number | null;
   stars?: number | string | null;
   status?: ReviewStatus | string | null;
   connectionStatus?: ConnectionStatus | string | null;

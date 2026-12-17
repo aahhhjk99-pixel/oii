@@ -102,16 +102,48 @@ export function CallsPage() {
 
 export function ReportsPage() {
   const { session } = useAuth();
-  const { error, loading, refresh } = useRefreshable<Record<string, unknown>>('/api/reports', session?.access_token);
+  const { data, error, loading, refresh } = useRefreshable<{
+    sourceReadAt: string;
+    rowsSeen: number;
+    rowsAccepted: number;
+    rowsRejected: number;
+    duplicateTickets: string[];
+    missingTicketCount: number;
+    statusBreakdown: Array<{ label: string; count: number }>;
+    reasonBreakdown: Array<{ label: string; count: number }>;
+    repeatedStores: Array<{ store: string; count: number }>;
+  }>('/api/reports', session?.access_token);
   return (
     <div className="page-stack">
       <PageHeading eyebrow="تحليل الأداء" title="التقارير" description="تقارير مبنية على كامل نتائج الشيت، وليست على صيغ اللوحة المختصرة داخله." />
-      <Panel title="نطاق التقرير" subtitle="تظهر المقاييس بعد تهيئة قراءة الشيت الدائمة.">
-        <div className="report-controls"><FormField label="من تاريخ"><input type="date" disabled /></FormField><FormField label="إلى تاريخ"><input type="date" disabled /></FormField><button className="button button-primary" disabled onClick={refresh}><FileText size={16} /> تحديث التقرير</button></div>
+      <Panel title="قراءة المصدر" subtitle="قراءة مباشرة دون تغيير الملف أو قاعدة التشغيل.">
+        <div className="report-controls"><span className="form-microcopy">آخر قراءة: {data?.sourceReadAt ? formatArabicDate(data.sourceReadAt, true) : '—'}</span><button className="button button-primary" disabled={loading} onClick={refresh}><FileText size={16} /> تحديث القراءة</button></div>
       </Panel>
-      {loading ? <Panel><LoadingState label="جاري التحقق من المصدر" /></Panel> : error ? <ServiceUnavailable error={error} subject="التقارير" /> : <Notice title="لا توجد بيانات للفترة" tone="info">اختر فترة بعد توصيل مصدر القراءة.</Notice>}
-      <Panel title="مؤشرات ستظهر في التقرير" className="report-preview">
-        <div className="report-indicator-grid"><div><Clock3 size={19} /><strong>الالتزام بمهلة 24 ساعة</strong><span>من أول ظهور موثوق فقط</span></div><div><Phone size={19} /><strong>نتائج محاولات الاتصال</strong><span>حسب الموظف والنتيجة</span></div><div><AlertTriangle size={19} /><strong>التكرار والتصعيد</strong><span>نافذة آخر 30 يوماً</span></div><div><ShieldCheck size={19} /><strong>جودة الإغلاق</strong><span>من حقول المتابعة المكتملة</span></div></div>
+      {loading ? <Panel><LoadingState label="جاري التحقق من المصدر" /></Panel> : error ? <ServiceUnavailable error={error} subject="التقارير" /> : !data ? <Notice title="لا توجد بيانات متاحة" tone="info">لم يكتمل اتصال القراءة بعد.</Notice> : null}
+      {data && (
+        <>
+          <div className="report-indicator-grid">
+            <div><FileText size={19} /><strong>الصفوف المقروءة</strong><span>{formatNumber(data.rowsSeen)}</span></div>
+            <div><Check size={19} /><strong>المقبولة للعرض</strong><span>{formatNumber(data.rowsAccepted)}</span></div>
+            <div><AlertTriangle size={19} /><strong>المستبعدة للمراجعة</strong><span>{formatNumber(data.rowsRejected)}</span></div>
+            <div><LockKeyhole size={19} /><strong>التذاكر المكررة</strong><span>{formatNumber(data.duplicateTickets.length)} · بلا تحديث</span></div>
+          </div>
+          <div className="dashboard-columns">
+            <Panel title="الحالات" subtitle="من السجلات المقبولة فقط">
+              {data.statusBreakdown.length ? <div className="report-breakdown">{data.statusBreakdown.map((item) => <div key={item.label}><span>{item.label}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <EmptyState icon={<FileText size={22} />} title="لا توجد حالات" description="تظهر النتائج بعد قراءة المصدر." />}
+            </Panel>
+            <Panel title="أسباب عدم الرضا" subtitle="أعلى الأسباب المسجلة في الشيت">
+              {data.reasonBreakdown.length ? <div className="report-breakdown">{data.reasonBreakdown.map((item) => <div key={item.label}><span>{item.label}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <EmptyState icon={<FileText size={22} />} title="لا توجد أسباب مسجلة" description="لا نستبدل القيم الفارغة بقيم تقديرية." />}
+            </Panel>
+          </div>
+          {data.missingTicketCount > 0 && <Notice title="صفوف تحتاج مراجعة" tone="warning">هناك {formatNumber(data.missingTicketCount)} صفوف غير فارغة من دون رقم تذكرة؛ لم تُدرج في التقارير التشغيلية.</Notice>}
+        </>
+      )}
+      {data && <Panel title="المتاجر المتكررة خلال 30 يوماً" subtitle="يعتمد على العمود I عندما يكون متاحاً، وإلا على تواريخ المصدر.">
+        {data.repeatedStores.length ? <div className="report-breakdown">{data.repeatedStores.map((item) => <div key={item.store}><span>{item.store}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <EmptyState icon={<AlertTriangle size={22} />} title="لا يوجد تكرار مسجل" description="لا نضيف قيماً تقديرية عند غياب بيانات المصدر." />}
+      </Panel>}
+      <Panel title="حدود التقرير" className="report-preview">
+        <div className="report-indicator-grid"><div><Clock3 size={19} /><strong>مهلة 24 ساعة</strong><span>وقت الوصول التاريخي غير متاح لكل السجلات القديمة.</span></div><div><Phone size={19} /><strong>محاولات الاتصال</strong><span>تحتاج إلى تهيئة قاعدة التشغيل قبل إظهار سجلها.</span></div><div><AlertTriangle size={19} /><strong>التكرار والتصعيد</strong><span>أرقام التذاكر المكررة مستبعدة للمراجعة.</span></div><div><ShieldCheck size={19} /><strong>لا كتابة</strong><span>هذا التقرير قراءة فقط، ولا يغيّر الشيت.</span></div></div>
       </Panel>
     </div>
   );
@@ -199,8 +231,58 @@ export function UsersPage() {
 }
 
 export function SettingsPage() {
-  const { session } = useAuth();
-  const { data, error, loading, refresh } = useRefreshable<{ sheetsReadConfigured: boolean; sheetsWriteEnabled: boolean; bootstrapUsed: boolean; note: string }>('/api/settings', session?.access_token);
+  const { session, config, refreshConfig } = useAuth();
+  const { data, error, loading, refresh } = useRefreshable<{
+    sheetsReadConfigured: boolean;
+    sheetsSupabaseWriteEnabled: boolean;
+    sheetsAppsScriptWriteEnabled: boolean | null;
+    sheetsWriteEnabled: boolean;
+    bootstrapUsed: boolean;
+    note: string;
+  }>('/api/settings', session?.access_token);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [writeBusy, setWriteBusy] = useState(false);
+  const [writeMessage, setWriteMessage] = useState('');
+  const [writeError, setWriteError] = useState('');
+  const [verifyError, setVerifyError] = useState('');
+  const [verification, setVerification] = useState<{ rowsSeen: number; rowsAccepted: number; rowsRejected: number; duplicateTickets: string[]; missingTicketCount: number } | null>(null);
+
+  async function verifyReadOnlySource() {
+    if (!config?.sheetsReadConfigured) return;
+    setVerifyBusy(true); setVerifyError(''); setVerification(null);
+    try {
+      const result = await apiFetch<{ rowsSeen: number; rowsAccepted: number; rowsRejected: number; duplicateTickets: string[]; missingTicketCount: number }>('/api/sync', session?.access_token, { method: 'POST' });
+      setVerification({
+        rowsSeen: result.rowsSeen,
+        rowsAccepted: result.rowsAccepted,
+        rowsRejected: result.rowsRejected,
+        duplicateTickets: result.duplicateTickets,
+        missingTicketCount: result.missingTicketCount,
+      });
+    } catch (reason) {
+      setVerifyError(reason instanceof ApiError ? reason.message : 'تعذر اختبار القراءة؛ لم تُكتب أي بيانات إلى الشيت.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
+
+  async function toggleSheetWrites() {
+    if (!data || writeBusy) return;
+    setWriteBusy(true); setWriteError(''); setWriteMessage('');
+    try {
+      const result = await apiFetch<{ sheetsWriteEnabled: boolean; message: string }>('/api/settings/sheets-write', session?.access_token, {
+        method: 'PATCH', body: JSON.stringify({ enabled: !data.sheetsSupabaseWriteEnabled }),
+      });
+      setWriteMessage(result.message);
+      await Promise.all([refreshConfig(), Promise.resolve(refresh())]);
+    } catch (reason) {
+      setWriteError(reason instanceof ApiError ? reason.message : 'تعذر تغيير حالة الكتابة. بقيت الكتابة مغلقة إذا لم يؤكد الخادم نجاح التغيير.');
+      refresh();
+      void refreshConfig().catch(() => undefined);
+    } finally {
+      setWriteBusy(false);
+    }
+  }
   return (
     <div className="page-stack">
       <PageHeading eyebrow="إعدادات التشغيل" title="المصدر والأمان" description="حالة الربط كما يراها الخادم. لا تظهر مفاتيح أو رموز في هذه الشاشة." action={<button className="button button-outline" onClick={refresh}><RefreshCw size={16} /> تحديث الحالة</button>} />
@@ -208,18 +290,28 @@ export function SettingsPage() {
       {error && <ServiceUnavailable error={error} subject="إعدادات التشغيل" />}
       <div className="settings-grid">
         <Panel title="Google Sheets" subtitle="الملف الأصلي يظل المرجع النهائي للتقييمات.">
-          <div className="setting-status-row"><span className="setting-status-icon setting-warning"><FileText size={21} /></span><div><strong>{data?.sheetsReadConfigured ? 'قراءة متصلة' : 'القراءة الدائمة غير مهيأة'}</strong><small>الجلسة الحالية تملك اتصال بناء فقط، ولا تضمن استمرار القراءة بعد النشر.</small></div><StatusBadge value={data?.sheetsReadConfigured ? 'متصل' : 'غير مربوط'} /></div>
-          <div className="setting-info-box"><strong>نطاقات الحماية</strong><p>قراءة A:U عند التفويض. A:J للعرض فقط. لا حذف للصفوف. لا كتابة إلى خلايا الإنتاج حتى موافقتك الصريحة.</p></div>
-          <div className="setting-status-row setting-write-row"><span className="setting-status-icon setting-locked"><LockKeyhole size={20} /></span><div><strong>كتابة الشيت متوقفة</strong><small>لا يوجد خيار لتفعيلها من هذه الواجهة.</small></div><StatusBadge value="معطلة" /></div>
+          <div className="setting-status-row"><span className="setting-status-icon setting-warning"><FileText size={21} /></span><div><strong>{data?.sheetsReadConfigured ? 'اتصال Apps Script مهيأ' : 'القراءة الدائمة غير مهيأة'}</strong><small>تُقرأ حالة Apps Script عبر GET موقّع، وتبقى الكتابة مغلقة عند تعذر الاتصال أو التحقق.</small></div><StatusBadge value={data?.sheetsReadConfigured ? 'مهيأ' : 'غير مهيأ'} /></div>
+          <div className="form-actions"><button className="button button-outline" onClick={() => void verifyReadOnlySource()} disabled={!config?.sheetsReadConfigured || verifyBusy}>{verifyBusy ? 'جاري الاختبار…' : 'اختبار قراءة فقط'}</button><span className="form-microcopy">لا يكتب الاختبار إلى الشيت؛ يحفظ فقط حالة التشغيل والتدقيق في Supabase.</span></div>
+          {verification && <Notice title="تم اختبار القراءة" tone="success">تمت قراءة {formatNumber(verification.rowsSeen)} صفوف؛ قُبل {formatNumber(verification.rowsAccepted)} واستُبعد {formatNumber(verification.rowsRejected)} للمراجعة. التذاكر المكررة: {formatNumber(verification.duplicateTickets.length)}، والصفوف بلا رقم: {formatNumber(verification.missingTicketCount)}. لا كتابة.</Notice>}
+          {verifyError && <Notice title="فشل اختبار القراءة" tone="danger">{verifyError}</Notice>}
+          <div className="setting-info-box"><strong>نطاق الكتابة المصرّح به</strong><p>التفويض Google واسع تقنياً، لكن جسر التطبيق يثبت ملفاً وتبويباً بعينهما، ويحد الكتابة المنطقية إلى خلايا K:U المطلوبة فقط. A:J للعرض فقط؛ لا حذف أو إدراج أو نقل صفوف ولا إعادة كتابة صف كامل. لن يُجرى اختبار يغيّر الشيت الأصلي.</p></div>
+          <div className="setting-status-row"><span className={`setting-status-icon ${data?.sheetsSupabaseWriteEnabled ? 'setting-purple' : 'setting-locked'}`}><ShieldCheck size={20} /></span><div><strong>بوابة Supabase</strong><small>إعداد التطبيق المستقل في قاعدة التشغيل.</small></div><StatusBadge value={data?.sheetsSupabaseWriteEnabled ? 'مفتوحة' : 'مغلقة'} /></div>
+          <div className="setting-status-row"><span className={`setting-status-icon ${data?.sheetsAppsScriptWriteEnabled === true ? 'setting-purple' : 'setting-locked'}`}><LockKeyhole size={20} /></span><div><strong>بوابة Apps Script</strong><small>حالة المفتاح المستقل كما أعادها GET الموقّع؛ «غير متحققة» تعني أن قراءتها تعذرت.</small></div><StatusBadge value={data?.sheetsAppsScriptWriteEnabled === true ? 'مفتوحة' : data?.sheetsAppsScriptWriteEnabled === false ? 'مغلقة' : 'غير متحققة'} /></div>
+          <div className="setting-status-row setting-write-row"><span className={`setting-status-icon ${data?.sheetsWriteEnabled ? 'setting-purple' : 'setting-locked'}`}><LockKeyhole size={20} /></span><div><strong>{data?.sheetsWriteEnabled ? 'كتابة K:U مفعّلة — البوابتان مفتوحتان' : 'كتابة K:U متوقفة — يلزم فتح البوابتين'}</strong><small>{data?.sheetsWriteEnabled ? 'تظل محكومة بخط الأساس والتذاكر الفريدة والتدقيق.' : 'يُرفض كل تحديث إلى الشيت إذا أُغلقت أي بوابة أو تعذر التحقق منها.'}</small></div><StatusBadge value={data?.sheetsWriteEnabled ? 'مفعّلة' : 'متوقفة'} /></div>
+          <div className="form-actions"><button className={data?.sheetsSupabaseWriteEnabled ? 'button button-outline' : 'button button-primary'} onClick={() => void toggleSheetWrites()} disabled={!data || writeBusy || (!data.sheetsSupabaseWriteEnabled && (!config?.sheetsReadConfigured || data.sheetsAppsScriptWriteEnabled !== true))}>{writeBusy ? 'جاري التحقق والحفظ…' : data?.sheetsSupabaseWriteEnabled ? 'إيقاف بوابة Supabase' : 'تفعيل الكتابة بعد تحقق البوابتين'}</button><span className="form-microcopy">هذا الزر يغيّر بوابة التطبيق فقط؛ لا يغيّر Apps Script ولا يكتب اختباراً على الشيت.</span></div>
+          {writeMessage && <Notice title="تغير إعداد الكتابة" tone="success">{writeMessage}</Notice>}
+          {writeError && <Notice title="تعذر تغيير إعداد الكتابة" tone="danger">{writeError}</Notice>}
+          <div className="setting-info-box"><strong>حالة Apps Script</strong><p>الربط قائم بالإصدار 2 على النشر الثابت. لا تنشئ نشرًا جديداً ما لم يُطلب تحديث السكربت. بوابة Apps Script المستقلة هي <code>NAWRAS_SHEETS_WRITE_ENABLED</code> في Script Properties؛ لا تُعرض قيم الأسرار أو رموز HMAC هنا. يظل جسر التطبيق مثبتاً على الشيت والتبويب المعتمدين ويكتب خلايا منفردة في K:U فقط.</p></div>
+          <p className="settings-note">{data?.note || 'لا يظهر أي سر أو رابط حساس في هذه الصفحة.'}</p>
         </Panel>
         <Panel title="قاعدة التشغيل" subtitle="Supabase للحسابات وسجل الاتصالات والتدقيق والمزامنة فقط.">
           <div className="setting-status-row"><span className="setting-status-icon setting-purple"><ShieldCheck size={21} /></span><div><strong>{error ? 'التهيئة تحتاج استكمالاً' : 'إعدادات قاعدة التشغيل'}</strong><small>المفتاح السري يبقى في بيئة الخادم ولا يُرسل للمتصفح.</small></div><StatusBadge value={error ? 'غير جاهز' : 'محمي'} /></div>
           <div className="setting-info-box"><strong>الإعداد الأولي لمرة واحدة</strong><p>{data?.bootstrapUsed ? 'تم استهلاك إعداد المدير الأول. الحسابات الجديدة ينشئها مدير النظام.' : 'مدير النظام الأول يُنشأ برمز خادمي أحادي الاستخدام؛ لا يوجد تسجيل عام.'}</p></div>
-          <p className="settings-note">{data?.note || 'المزامنة ليست مفعّلة. ستبقى بيانات التقييمات في الشيت.'}</p>
+          <p className="settings-note">لا تُحفظ نسخة كاملة من التقييمات في Supabase، ولا تُستخدم قاعدة التشغيل بديلاً عن الشيت.</p>
         </Panel>
       </div>
       <Panel title="سياسة المزامنة" className="sync-policy-panel">
-        <ol className="sync-policy-list"><li><span>1</span>قراءة المصدر والتحقق من تفرّد رقم التذكرة.</li><li><span>2</span>إيقاف التحديث عند وجود رقم مكرر أو تعارض خلايا.</li><li><span>3</span>إذا اعتمدت الكتابة لاحقاً، تقتصر على الخلايا المتغيرة في K:U.</li><li><span>4</span>تسجيل النتيجة والفاعل والقيم السابقة والجديدة في سجل التدقيق.</li></ol>
+        <ol className="sync-policy-list"><li><span>1</span>قراءة المصدر والتحقق من تفرّد رقم التذكرة.</li><li><span>2</span>إيقاف التحديث عند وجود رقم مكرر أو تعارض خلايا.</li><li><span>3</span>الكتابة المعتمدة تقتصر على الخلايا المتغيرة في K:U فقط.</li><li><span>4</span>تسجيل النتيجة والفاعل والقيم السابقة والجديدة في سجل التدقيق.</li></ol>
       </Panel>
     </div>
   );

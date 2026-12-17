@@ -20,6 +20,7 @@ const pageSize = 25;
 export function ReviewsPage() {
   const { session } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
+  const submittedQuery = searchParams.get('q') || '';
   const [query, setQuery] = useState(searchParams.get('q') || '');
   const [status, setStatus] = useState(searchParams.get('status') || '');
   const [page, setPage] = useState(Number(searchParams.get('page') || '1'));
@@ -27,18 +28,20 @@ export function ReviewsPage() {
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
 
+  useEffect(() => { setQuery(submittedQuery); }, [submittedQuery]);
+
   useEffect(() => {
     let alive = true;
     setLoading(true);
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
-    if (query.trim()) params.set('q', query.trim());
+    if (submittedQuery.trim()) params.set('q', submittedQuery.trim());
     if (status) params.set('status', status);
     void apiFetch<ReviewsResponse>(`/api/reviews?${params}`, session?.access_token)
       .then((data) => { if (alive) { setResult(data); setError(null); } })
       .catch((reason) => { if (alive) { setResult(null); setError(reason instanceof ApiError ? reason : new ApiError('تعذر تحميل التقييمات.', 0)); } })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [session?.access_token, query, status, page]);
+  }, [session?.access_token, submittedQuery, status, page]);
 
   function submitSearch(event: FormEvent) {
     event.preventDefault();

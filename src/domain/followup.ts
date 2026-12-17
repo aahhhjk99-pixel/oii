@@ -78,9 +78,10 @@ export function closeFollowup(input: {
   }
 
   const unansweredCount = state.attempts.filter((attempt) => attempt.outcome === "no_answer").length;
-  const exhaustedRetries = unansweredCount >= 3 && state.connectionStatus === "لم يرد - 3 محاولات";
+  const exhaustedRetries = state.connectionStatus === "لم يرد - 3 محاولات"
+    && (state.attempts.length === 0 || unansweredCount >= 3);
   if (!exhaustedRetries) {
-    const answered = state.attempts.some((attempt) => attempt.outcome === "answered");
+    const answered = state.connectionStatus === "تم الرد" || state.attempts.some((attempt) => attempt.outcome === "answered");
     if (!answered) throw new Error("يتطلب الإغلاق نتيجة اتصال أو استكمال ثلاث محاولات بلا رد");
     if (!input.actionTaken?.trim()) throw new Error("يتطلب الإغلاق تسجيل الإجراء المتخذ");
     if (input.actionTaken.trim() === "لا يوجد إجراء") throw new Error("لا يمكن إغلاق الحالة دون إجراء متخذ");

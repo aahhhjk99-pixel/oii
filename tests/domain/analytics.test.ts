@@ -31,6 +31,20 @@ test("metrics include the complete data array, including records well beyond com
   assert.equal(metrics.repeatedStores[0]?.count, 7);
 });
 
+test("reported 30-day counts from source column I take precedence over date-based estimates", () => {
+  const metrics = calculateDashboardMetrics([
+    { ticketNumber: "A", store: "متجر النورس", reviewDate: "2020-01-01T00:00:00.000Z", badReviews30Days: 3 },
+    { ticketNumber: "B", store: "متجر النورس", reviewDate: "2020-01-02T00:00:00.000Z", badReviews30Days: 4 },
+    { ticketNumber: "D", store: "متجر النورس", reviewDate: "2026-12-15T10:00:00.000Z", badReviews30Days: null },
+    { ticketNumber: "C", store: "متجر آخر", reviewDate: "2020-01-03T00:00:00.000Z", badReviews30Days: 2 },
+  ], now);
+
+  assert.deepEqual(metrics.repeatedStores, [
+    { store: "متجر النورس", count: 4 },
+    { store: "متجر آخر", count: 2 },
+  ]);
+});
+
 test("empty dataset has safe zero metrics", () => {
   assert.deepEqual(calculateDashboardMetrics([], now), {
     totalReviews: 0,

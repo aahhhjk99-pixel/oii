@@ -28,6 +28,20 @@ export interface ActionContext {
   badReviewsInThirtyDays?: number;
 }
 
+export interface ReviewScopeSource {
+  actionTaken?: string | null;
+  traderStatus?: string | null;
+  badReviews30Days?: number | null;
+}
+
+/** Build quality scope only from the currently-read review record, never request-body fields. */
+export function reviewActionContext(review: ReviewScopeSource): ActionContext {
+  return {
+    escalated: review.actionTaken === "تصعيد لمدير الجودة" || review.traderStatus === "يفكّر يوقف",
+    badReviewsInThirtyDays: review.badReviews30Days ?? 0,
+  };
+}
+
 export type AuthorizationResult =
   | { allowed: true }
   | { allowed: false; reason: "inactive_account" | "role_not_allowed" | "outside_quality_scope" | "forbidden_action" };

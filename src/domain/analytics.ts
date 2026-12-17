@@ -36,7 +36,8 @@ export function calculateDashboardMetrics(
   let callsToday = 0;
   let unansweredCalls = 0;
   const allStoreCounts = new Map<string, number>();
-  const recentStoreCounts = new Map<string, number>();
+  const reportedStoreCounts = new Map<string, number>();
+  const fallbackStoreCounts = new Map<string, number>();
 
   for (const record of records) {
     const status = record.status;
@@ -59,9 +60,14 @@ export function calculateDashboardMetrics(
     const store = record.store?.trim();
     if (store) {
       allStoreCounts.set(store, (allStoreCounts.get(store) ?? 0) + 1);
-      const reviewTime = record.reviewDate ? Date.parse(record.reviewDate) : Number.NaN;
-      if (Number.isFinite(reviewTime) && reviewTime >= repeatCutoff && reviewTime <= nowDate.getTime()) {
-        recentStoreCounts.set(store, (recentStoreCounts.get(store) ?? 0) + 1);
+      const sourceCount = record.badReviews30Days;
+      if (typeof sourceCount === "number" && Number.isInteger(sourceCount) && sourceCount >= 0) {
+        reportedStoreCounts.set(store, Math.max(reportedStoreCounts.get(store) ?? 0, sourceCount));
+      } else {
+        const reviewTime = record.reviewDate ? Date.parse(record.reviewDate) : Number.NaN;
+        if (Number.isFinite(reviewTime) && reviewTime >= repeatCutoff && reviewTime <= nowDate.getTime()) {
+          fallbackStoreCounts.set(store, (fallbackStoreCounts.get(store) ?? 0) + 1);
+        }
       }
     }
 
@@ -74,6 +80,11 @@ export function calculateDashboardMetrics(
   }
 
   const topStoreLimit = Math.max(0, Math.floor(options.topStoreLimit ?? 5));
+  const repeatedStoreCounts = new Map<string, number>();
+  for (const store of new Set([...reportedStoreCounts.keys(), ...fallbackStoreCounts.keys()])) {
+    const count = reportedStoreCounts.get(store) ?? fallbackStoreCounts.get(store) ?? 0;
+    if (count >= 2) repeatedStoreCounts.set(store, count);
+  }
   return {
     totalReviews: records.length,
     newReviews,
@@ -86,7 +97,7 @@ export function calculateDashboardMetrics(
     unansweredCalls,
     closureRate: records.length === 0 ? 0 : closedReviews / records.length,
     topStores: rankStores(allStoreCounts, topStoreLimit),
-    repeatedStores: rankStores(new Map([...recentStoreCounts].filter(([, count]) => count >= 2)), topStoreLimit),
+    repeatedStores: rankStores(repeatedStoreCounts, topStoreLimit),
   };
 }
 

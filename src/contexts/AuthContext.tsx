@@ -19,12 +19,14 @@ interface AuthContextValue {
   profile: UserProfile | null;
   loading: boolean;
   profileError: string | null;
+  refreshConfig: () => Promise<void>;
   refreshProfile: () => Promise<UserProfile | null>;
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+type SheetsWriteStatus = Pick<PublicConfig, 'sheetsSupabaseWriteEnabled' | 'sheetsAppsScriptWriteEnabled' | 'sheetsWriteEnabled'>;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState<PublicConfig | null>(null);
@@ -50,6 +52,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setProfileError(error instanceof Error ? error.message : 'تعذر التحقق من صلاحية الحساب.');
       return null;
     }
+  }, [session?.access_token]);
+
+  const refreshConfig = useCallback(async () => {
+    const publicConfig = await apiFetch<PublicConfig>('/api/public-config');
+    const lockedWriteStatus: SheetsWriteStatus = {
+      sheetsSupabaseWriteEnabled: false,
+      sheetsAppsScriptWriteEnabled: null,
+      sheetsWriteEnabled: false,
+    };
+    let writeStatus = lockedWriteStatus;
+    if (session?.access_token) {
+      try {
+        writeStatus = await apiFetch<SheetsWriteStatus>('/api/sheets/write-status', session.access_token);
+      } catch {
+        writeStatus = lockedWriteStatus;
+      }
+    }
+    setConfig({ ...publicConfig, ...writeStatus });
+    setClient(getSupabaseClient(publicConfig));
   }, [session?.access_token]);
 
   useEffect(() => {
@@ -95,10 +116,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!session?.access_token) {
       setProfile(null);
+      setConfig((current) => current ? {
+        ...current,
+        sheetsSupabaseWriteEnabled: false,
+        sheetsAppsScriptWriteEnabled: null,
+        sheetsWriteEnabled: false,
+      } : current);
       return;
     }
     void refreshProfile();
   }, [session?.access_token, refreshProfile]);
+
+  useEffect(() => {
+    if (!session?.access_token) return;
+    void refreshConfig();
+  }, [session?.access_token, refreshConfig]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (!client) throw new Error('خدمة الدخول غير مهيأة بعد.');
@@ -113,8 +145,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [client]);
 
   const value = useMemo<AuthContextValue>(() => ({
-    config, client, session, profile, loading, profileError, refreshProfile, signIn, signOut,
-  }), [config, client, session, profile, loading, profileError, refreshProfile, signIn, signOut]);
+    config, client, session, profile, loading, profileError, refreshConfig, refreshProfile, signIn, signOut,
+  }), [config, client, session, profile, loading, profileError, refreshConfig, refreshProfile, signIn, signOut]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

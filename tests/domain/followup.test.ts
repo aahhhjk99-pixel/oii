@@ -47,6 +47,15 @@ test("response closure requires an action and a plan when the problem remains op
   }).status, "مغلق");
 });
 
+test("sheet connection status supports closure when call-attempt history is unavailable", () => {
+  const answered: FollowupState = { status: "قيد المتابعة", attempts: [], connectionStatus: "تم الرد" };
+  assert.throws(() => closeFollowup({ state: answered, issueOngoing: false }), /الإجراء المتخذ/);
+  assert.equal(closeFollowup({ state: answered, actionTaken: "اعتذار وتوضيح", issueOngoing: false }).status, "مغلق");
+
+  const exhausted: FollowupState = { status: "قيد المتابعة", attempts: [], connectionStatus: "لم يرد - 3 محاولات" };
+  assert.equal(closeFollowup({ state: exhausted, issueOngoing: false }).status, "مغلق");
+});
+
 test("compensation promises are blocked but recording a claim alone is allowed", () => {
   assert.throws(() => recordCallAttempt(startFollowup(base), call(
     "2026-12-16T08:00:00.000Z", "answered", "أوعدك سنعوضك غداً",

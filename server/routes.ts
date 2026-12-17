@@ -1,13 +1,23 @@
 import { Router, type Request, type Response } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import type { SystemRole } from '../src/domain/types';
+import { calculateDashboardMetrics } from '../src/domain/analytics';
+import { authorizeAction, reviewActionContext } from '../src/domain/access-control';
+import { closeFollowup } from '../src/domain/followup';
+import { resolveUniqueTicket } from '../src/domain/tickets';
+import { SHEET_LISTS } from '../src/data/sheetLists';
+import { buildCellUpdates, FOLLOWUP_COLUMNS, type FollowupField } from '../src/domain/sheet-writes';
+import type { ConnectionStatus, ReviewRecord, ReviewStatus, SystemRole } from '../src/domain/types';
+import type { Review } from '../src/types';
 import { CALL_SCRIPT } from '../src/data/callScript';
 import { authOf, requireAuth, requireRoles } from './auth';
 import {
-  appConfiguration, NAWRAS_BOOTSTRAP_TOKEN, SUPABASE_PUBLISHABLE_KEY,
+  appConfiguration, GOOGLE_APPS_SCRIPT_URL, GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
+  NAWRAS_BOOTSTRAP_TOKEN, SUPABASE_PUBLISHABLE_KEY,
 } from './config';
 import { getAdminClient, ServiceConfigurationError } from './db';
+import { readAppsScriptReviewPayload, SheetsBridgeError, writeAppsScriptCells } from './apps-script-bridge';
+import { parseReviewSheetPayload, ReviewSheetError, type ReviewDataset } from './review-reader';
 
 export const apiRouter = Router();
 const roles: SystemRole[] = ['system_admin', 'company_manager', 'quality_manager', 'review_agent', 'viewer'];
@@ -27,8 +37,41 @@ const bootstrapSchema = z.object({
   password: z.string().min(12).max(128),
   token: z.string().min(24).max(512),
 });
+const followupUpdateSchema = z.object({
+  requestId: z.string().uuid(),
+  changes: z.record(z.string(), z.string().max(3000).nullable()),
+  expectedValues: z.record(z.string(), z.string().max(3000).nullable()),
+}).strict().superRefine((value, context) => {
+  const changed = Object.keys(value.changes);
+  const expected = Object.keys(value.expectedValues);
+  if (changed.length === 0 || changed.length !== expected.length || changed.some((field) => !Object.hasOwn(value.expectedValues, field))) {
+    context.addIssue({ code: 'custom', message: 'يجب إرسال القيم السابقة لكل حقل متغير فقط.' });
+  }
+});
+const settingToggleSchema = z.object({ enabled: z.boolean() }).strict();
+
+const FORM_FIELD_TO_SHEET_FIELD = {
+  contactedAt: 'contactedAt',
+  connectionStatus: 'connectionStatus',
+  dissatisfactionReason: 'dissatisfactionReason',
+  responsibleParty: 'responsibleParty',
+  issueOngoing: 'issueOngoing',
+  actionTaken: 'actionTaken',
+  satisfaction: 'postCallSatisfaction',
+  traderStatus: 'traderStatus',
+  traderNotes: 'traderNotes',
+  followupStatus: 'followupStatus',
+  contactedBy: 'contactedBy',
+} as const satisfies Record<string, FollowupField>;
+type FollowupFormField = keyof typeof FORM_FIELD_TO_SHEET_FIELD;
+const FORM_FIELD_TO_COLUMN = Object.fromEntries(
+  Object.entries(FORM_FIELD_TO_SHEET_FIELD).map(([formField, sheetField]) => [formField, FOLLOWUP_COLUMNS[sheetField]]),
+) as Record<FollowupFormField, string>;
 
 const setupAttempts = new Map<string, { count: number; expiresAt: number }>();
+const SHEETS_READ_CACHE_MS = 15_000;
+let reviewReadCache: { expiresAt: number; dataset: ReviewDataset } | null = null;
+let reviewReadInFlight: Promise<ReviewDataset> | null = null;
 
 function sendError(res: Response, status: number, code: string, message: string) {
   return res.status(status).json({ error: { code, message } });
@@ -83,20 +126,218 @@ async function addAudit(input: {
   if (error) throw new Error('تعذر حفظ سجل التدقيق.');
 }
 
+async function readReviewsFromAppsScript(options: { forceRefresh?: boolean } = {}): Promise<ReviewDataset> {
+  if (!options.forceRefresh && reviewReadCache && reviewReadCache.expiresAt > Date.now()) return reviewReadCache.dataset;
+  if (reviewReadInFlight) return reviewReadInFlight;
+  reviewReadInFlight = (async () => {
+    const payload = await readAppsScriptReviewPayload({
+      endpointUrl: GOOGLE_APPS_SCRIPT_URL,
+      secret: GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
+    });
+    const dataset = parseReviewSheetPayload(payload);
+    reviewReadCache = { expiresAt: Date.now() + SHEETS_READ_CACHE_MS, dataset };
+    return dataset;
+  })();
+  try {
+    return await reviewReadInFlight;
+  } finally {
+    reviewReadInFlight = null;
+  }
+}
+
+interface SheetsWriteGateStatus {
+  sheetsSupabaseWriteEnabled: boolean;
+  sheetsAppsScriptWriteEnabled: boolean | null;
+  sheetsWriteEnabled: boolean;
+}
+
+async function getSheetsWriteGateStatus(options: { forceRefresh?: boolean } = {}): Promise<SheetsWriteGateStatus> {
+  let sheetsSupabaseWriteEnabled = false;
+  if (appConfiguration.supabaseConfigured) {
+    try {
+      const { data, error } = await getAdminClient().from('app_settings')
+        .select('setting_value').eq('setting_key', 'sheets_write_enabled').limit(1).maybeSingle();
+      sheetsSupabaseWriteEnabled = !error && data?.setting_value === true;
+    } catch {
+      sheetsSupabaseWriteEnabled = false;
+    }
+  }
+
+  let sheetsAppsScriptWriteEnabled: boolean | null = null;
+  if (appConfiguration.sheetsReadConfigured) {
+    try {
+      sheetsAppsScriptWriteEnabled = (await readReviewsFromAppsScript({ forceRefresh: options.forceRefresh })).appsScriptWriteEnabled;
+    } catch {
+      sheetsAppsScriptWriteEnabled = null;
+    }
+  }
+
+  return {
+    sheetsSupabaseWriteEnabled,
+    sheetsAppsScriptWriteEnabled,
+    sheetsWriteEnabled: sheetsSupabaseWriteEnabled && sheetsAppsScriptWriteEnabled === true,
+  };
+}
+
+async function sheetsWriteIsEnabled(): Promise<boolean> {
+  return (await getSheetsWriteGateStatus()).sheetsWriteEnabled;
+}
+
+function formValuesFromReview(review: Review): Record<FollowupFormField, string | null> {
+  return {
+    contactedAt: review.contactedAt,
+    connectionStatus: review.connectionStatus,
+    dissatisfactionReason: review.dissatisfactionReason,
+    responsibleParty: review.responsibleParty,
+    issueOngoing: review.issueOngoing,
+    actionTaken: review.actionTaken,
+    satisfaction: review.satisfaction,
+    traderStatus: review.traderStatus,
+    traderNotes: review.traderNotes,
+    followupStatus: review.followupStatus,
+    contactedBy: review.contactedBy,
+  };
+}
+
+function formValuesFromDisplay(displayValues: Record<string, string>): Record<FollowupFormField, string> {
+  return {
+    contactedAt: displayValues.K ?? '',
+    connectionStatus: displayValues.L ?? '',
+    dissatisfactionReason: displayValues.M ?? '',
+    responsibleParty: displayValues.N ?? '',
+    issueOngoing: displayValues.O ?? '',
+    actionTaken: displayValues.P ?? '',
+    satisfaction: displayValues.Q ?? '',
+    traderStatus: displayValues.R ?? '',
+    traderNotes: displayValues.S ?? '',
+    followupStatus: displayValues.T ?? '',
+    contactedBy: displayValues.U ?? '',
+  };
+}
+
+function formValuesToColumns(values: Record<string, string | null>): Record<string, string> {
+  const output: Record<string, string> = {};
+  for (const [field, column] of Object.entries(FORM_FIELD_TO_COLUMN)) {
+    if (Object.hasOwn(values, field)) output[column] = values[field] ?? '';
+  }
+  return output;
+}
+
+function validateFollowupChanges(changes: Record<string, string | null>) {
+  const fields = Object.keys(changes);
+  if (fields.some((field) => !Object.hasOwn(FORM_FIELD_TO_SHEET_FIELD, field))) {
+    throw new Error('يوجد حقل غير مسموح ضمن تحديث المتابعة.');
+  }
+
+  const optionLists: Partial<Record<FollowupFormField, readonly string[]>> = {
+    connectionStatus: SHEET_LISTS.connectionStatus,
+    dissatisfactionReason: SHEET_LISTS.dissatisfactionReason,
+    responsibleParty: SHEET_LISTS.responsibleParty,
+    issueOngoing: SHEET_LISTS.issueOngoing,
+    actionTaken: SHEET_LISTS.actionTaken,
+    satisfaction: SHEET_LISTS.satisfaction,
+    traderStatus: SHEET_LISTS.traderStatus,
+    followupStatus: SHEET_LISTS.followupStatus,
+  };
+  for (const field of fields as FollowupFormField[]) {
+    const value = changes[field] ?? '';
+    if (field === 'contactedAt' && value && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)
+      || !Number.isFinite(Date.parse(value)))) {
+      throw new Error('صيغة تاريخ الاتصال غير صالحة.');
+    }
+    if (field === 'contactedBy' && value.length > 160) throw new Error('اسم الموظف أطول من الحد المسموح.');
+    const options = optionLists[field];
+    if (options && value && !options.includes(value)) throw new Error(`الخيار المرسل للحقل ${field} غير موجود في القائمة الأصلية.`);
+  }
+
+  const domainChanges: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(changes)) {
+    domainChanges[FORM_FIELD_TO_SHEET_FIELD[field as FollowupFormField]] = typeof value === 'string' ? value.trim() : value;
+  }
+  return buildCellUpdates(domainChanges);
+}
+
+function normalizeExpectedDisplay(value: string | null): string {
+  return value ?? '';
+}
+
+function normalizeDesiredCell(value: string | null): string | null {
+  return value === null || value === '' ? null : value.trim();
+}
+
+function sameStringMap(left: Record<string, unknown>, right: Record<string, unknown>): boolean {
+  const leftKeys = Object.keys(left).sort();
+  const rightKeys = Object.keys(right).sort();
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every((key, index) => key === rightKeys[index] && left[key] === right[key]);
+}
+
+async function ensureReviewReceipt(ticketNumber: string, timestamp: string) {
+  const admin = getAdminClient();
+  const { error: insertError } = await admin.from('review_receipts').upsert({
+    ticket_number: ticketNumber,
+    first_seen_at: timestamp,
+    last_seen_at: timestamp,
+  }, { onConflict: 'ticket_number', ignoreDuplicates: true });
+  if (insertError) throw new Error('تعذر تجهيز مفتاح التشغيل للتذكرة.');
+  const { error: updateError } = await admin.from('review_receipts')
+    .update({ last_seen_at: timestamp }).eq('ticket_number', ticketNumber);
+  if (updateError) throw new Error('تعذر تحديث وقت مشاهدة التذكرة.');
+}
+
+function sendSheetReadError(res: Response, error: unknown) {
+  if (error instanceof SheetsBridgeError) {
+    const message = error.code === 'sheets_not_configured'
+      ? 'اتصال Apps Script غير مهيأ على الخادم.'
+      : 'تعذر قراءة المصدر من Google Sheets؛ لم يتم تحميل بيانات افتراضية.';
+    return sendError(res, error.code === 'sheets_payload_invalid' ? 502 : 503, error.code, message);
+  }
+  if (error instanceof ReviewSheetError) {
+    const message = error.code === 'sheet_layout_mismatch'
+      ? 'عناوين أعمدة الشيت تغيّرت؛ أوقفنا القراءة بدلاً من تخمين البيانات.'
+      : 'استجابة المصدر غير صالحة؛ لم نعرض السجلات.';
+    return sendError(res, 503, error.code, message);
+  }
+  return sendError(res, 503, 'sheets_read_failed', 'تعذر قراءة التقييمات حالياً.');
+}
+
+function toAnalyticsRecord(review: Review): ReviewRecord {
+  return {
+    ticketNumber: review.ticketNumber,
+    store: review.store,
+    reviewDate: review.closedAt,
+    badReviews30Days: review.badReviews30Days,
+    stars: review.stars,
+    status: review.followupStatus || 'جديد',
+    connectionStatus: review.connectionStatus,
+    firstSeenAt: review.firstSeenAt,
+    contactBefore: review.contactBefore,
+    callbackAt: review.operationalStatus === 'بانتظار رد التاجر' ? review.contactBefore : null,
+    contactedBy: review.contactedBy,
+    dissatisfactionReason: review.dissatisfactionReason,
+    callAttempts: [],
+  };
+}
+
 function publicConfig() {
   return {
     supabaseUrl: appConfiguration.supabaseUrl,
     publishableKey: SUPABASE_PUBLISHABLE_KEY || null,
     supabaseConfigured: appConfiguration.supabaseConfigured,
     bootstrapConfigured: appConfiguration.bootstrapConfigured,
-    sheetsReadConfigured: false,
-    sheetsWriteEnabled: false as const,
+    sheetsReadConfigured: appConfiguration.sheetsReadConfigured,
+    sheetsSupabaseWriteEnabled: false,
+    sheetsAppsScriptWriteEnabled: null,
+    sheetsWriteEnabled: false,
     appMode: 'preview' as const,
   };
 }
 
 apiRouter.get('/health', (_req, res) => res.status(200).json({ ok: true, service: 'nawras-api' }));
 apiRouter.get('/public-config', (_req, res) => res.status(200).json(publicConfig()));
+apiRouter.get('/sheets/write-status', requireAuth, requireRoles(...roles), async (_req, res) => {
+  res.status(200).json(await getSheetsWriteGateStatus({ forceRefresh: true }));
+});
 
 apiRouter.get('/setup/status', async (_req, res) => {
   try {
@@ -220,24 +461,432 @@ apiRouter.post('/me/password-changed', async (req, res) => {
   }
 });
 
-apiRouter.get('/dashboard', requireRoles(...roles), (_req, res) => sendError(res, 503, 'sheets_not_configured', 'لم يتم توصيل Google Sheets بالخادم بعد؛ لا توجد أرقام تجريبية.'));
-apiRouter.get('/reviews', requireRoles(...roles), (_req, res) => sendError(res, 503, 'sheets_not_configured', 'لم يتم توصيل Google Sheets بالخادم بعد.'));
-apiRouter.get('/reviews/:ticketNumber', requireRoles(...roles), (_req, res) => sendError(res, 503, 'sheets_not_configured', 'التقييمات لا تُعرض حتى يتوفر مصدر قراءة دائم وآمن.'));
-apiRouter.post('/reviews/:ticketNumber/updates', requireRoles('system_admin', 'review_agent', 'quality_manager'), (_req, res) => sendError(res, 503, 'sheets_write_disabled', 'الكتابة إلى الشيت متوقفة حتى موافقتك الصريحة وربط المصدر.'));
-apiRouter.post('/reviews/:ticketNumber/calls', requireRoles('system_admin', 'review_agent', 'quality_manager'), (_req, res) => sendError(res, 503, 'sheets_not_configured', 'يلزم تهيئة قاعدة التشغيل ومصدر القراءة قبل تسجيل اتصال على تقييم.'));
-apiRouter.get('/reports', requireRoles(...roles), (_req, res) => sendError(res, 503, 'sheets_not_configured', 'التقارير تظهر بعد توصيل مصدر التقييمات.'));
-apiRouter.get('/call-script', requireRoles(...roles), (_req, res) => res.json(CALL_SCRIPT));
-
-apiRouter.get('/sync/status', requireRoles('system_admin', 'company_manager', 'quality_manager'), async (_req, res) => {
+apiRouter.get('/dashboard', requireRoles(...roles), async (_req, res) => {
   try {
-    const { data } = await getAdminClient().from('sync_state').select('status,last_attempt_at,last_success_at,rows_seen,rows_accepted,rows_rejected,error_code').eq('state_key', 'sheets').maybeSingle();
-    return res.json({ sync: data || { status: 'not_configured', last_attempt_at: null, last_success_at: null, rows_seen: 0, rows_accepted: 0, rows_rejected: 0, error_code: null }, writeEnabled: false });
-  } catch {
-    return res.json({ sync: { status: 'not_configured', last_attempt_at: null, last_success_at: null, rows_seen: 0, rows_accepted: 0, rows_rejected: 0, error_code: null }, writeEnabled: false });
+    const dataset = await readReviewsFromAppsScript();
+    const computed = calculateDashboardMetrics(dataset.records.map(toAnalyticsRecord), dataset.syncedAt);
+    const statusPriority: Record<string, number> = { overdue: 0, due_soon: 1, on_track: 2, unknown: 3 };
+    const latestActivity = dataset.records
+      .filter((review) => review.followupStatus !== 'مغلق')
+      .sort((a, b) => statusPriority[a.slaState] - statusPriority[b.slaState])
+      .slice(0, 6)
+      .map((review) => ({
+        ticketNumber: review.ticketNumber,
+        store: review.store,
+        status: review.operationalStatus || review.followupStatus || 'جديد',
+        stars: review.stars,
+        nextAction: review.slaState === 'overdue' ? 'المهلة متجاوزة؛ راجع موعد الاتصال'
+          : review.slaState === 'due_soon' ? 'المهلة تقترب؛ ابدأ المتابعة'
+            : review.operationalStatus === 'بانتظار رد التاجر' ? 'اتبع الموعد المسجل للاتصال'
+              : 'راجع الحالة وحدد الخطوة التالية',
+      }));
+    return res.json({
+      metrics: { ...computed, callsToday: null, unansweredCalls: null },
+      sync: {
+        status: dataset.rowsRejected ? 'partial' : 'succeeded',
+        lastAttemptAt: dataset.syncedAt,
+        lastSuccessAt: dataset.syncedAt,
+        rowsSeen: dataset.rowsSeen,
+        rowsAccepted: dataset.rowsAccepted,
+        rowsRejected: dataset.rowsRejected,
+        errorCode: dataset.duplicateTickets.length ? 'duplicate_ticket_number'
+          : dataset.missingTicketCount ? 'missing_ticket_number' : null,
+        writeEnabled: await sheetsWriteIsEnabled(),
+      },
+      duplicateTickets: dataset.duplicateTickets,
+      unknownArrivalTime: dataset.records.filter((review) => !review.arrivalTimeKnown).length,
+      latestActivity,
+    });
+  } catch (error) {
+    return sendSheetReadError(res, error);
   }
 });
 
-apiRouter.post('/sync', requireRoles('system_admin'), (_req, res) => sendError(res, 503, 'sheets_not_configured', 'لم يتم إعداد تفويض Google الدائم بعد؛ لم تُشغّل مزامنة.'));
+apiRouter.get('/reviews', requireRoles(...roles), async (req, res) => {
+  try {
+    const dataset = await readReviewsFromAppsScript();
+    const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 200).toLocaleLowerCase() : '';
+    const requestedPage = Number(req.query.page);
+    const requestedPageSize = Number(req.query.pageSize);
+    const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+    const pageSize = Number.isInteger(requestedPageSize) && requestedPageSize > 0 ? Math.min(100, requestedPageSize) : 25;
+    const selectedStatus = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const filtered = dataset.records.filter((review) => {
+      if (selectedStatus === 'متأخر' && review.slaState !== 'overdue') return false;
+      if (selectedStatus && selectedStatus !== 'متأخر'
+        && review.followupStatus !== selectedStatus && review.operationalStatus !== selectedStatus) return false;
+      if (!query) return true;
+      const searchable = [review.ticketNumber, review.orderCode, review.store, review.category, review.ticketSubject,
+        review.supportEmployee, review.followupStatus, review.dissatisfactionReason, review.contactedBy]
+        .join(' ').toLocaleLowerCase();
+      return searchable.includes(query);
+    });
+    const start = (page - 1) * pageSize;
+    return res.json({
+      items: filtered.slice(start, start + pageSize),
+      total: filtered.length,
+      page,
+      pageSize,
+      duplicateTickets: dataset.duplicateTickets,
+    });
+  } catch (error) {
+    return sendSheetReadError(res, error);
+  }
+});
+
+apiRouter.get('/reviews/:ticketNumber', requireRoles(...roles), async (req, res) => {
+  try {
+    const dataset = await readReviewsFromAppsScript();
+    const resolution = resolveUniqueTicket(dataset.allRecords, req.params.ticketNumber);
+    if (!resolution.safe) {
+      return resolution.reason === 'duplicate_ticket_number'
+        ? sendError(res, 409, 'duplicate_ticket_number', 'رقم التذكرة مكرر في المصدر؛ أوقفنا فتح التحديث.')
+        : sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة فارغ.');
+    }
+    const review = dataset.records.find((item) => item.ticketNumber === resolution.record.ticketNumber);
+    if (!review) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود.');
+    const displayValues = dataset.followupDisplayValuesByTicket.get(review.ticketNumber);
+    if (!displayValues) return sendError(res, 409, 'write_baseline_unavailable', 'تعذر تحديد خلايا المتابعة بأمان؛ أعد قراءة التقييم.');
+    return res.json({
+      review,
+      expectedValues: formValuesFromDisplay(displayValues),
+      calls: [],
+      callsAvailable: false,
+      duplicateTicket: false,
+    });
+  } catch (error) {
+    return sendSheetReadError(res, error);
+  }
+});
+
+apiRouter.post('/reviews/:ticketNumber/updates', requireRoles('system_admin', 'review_agent', 'quality_manager'), async (req, res) => {
+  const parsed = followupUpdateSchema.safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_followup_update', 'بيانات التحديث أو القيم السابقة غير مكتملة.');
+  const ticketNumber = String(req.params.ticketNumber || '').trim();
+  if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+
+  let updates;
+  try {
+    updates = validateFollowupChanges(parsed.data.changes);
+  } catch (error) {
+    return sendError(res, 400, 'invalid_followup_update', error instanceof Error ? error.message : 'بيانات التحديث غير صالحة.');
+  }
+  const requestId = parsed.data.requestId;
+  const auth = authOf(req);
+  const targetColumns = updates.map((update) => update.column);
+  const clientExpectedValues = formValuesToColumns(parsed.data.expectedValues);
+  const clientDesiredValues: Record<string, string | null> = Object.fromEntries(updates.map(({ column, value }) => [
+    column, value === null || value === '' ? null : String(value),
+  ]));
+
+  try {
+    const admin = getAdminClient();
+    const { data: existing, error: existingError } = await admin.from('pending_sheet_writes')
+      .select('request_id,ticket_number,target_columns,previous_values,desired_values,status,attempt_count,requested_by,updated_at')
+      .eq('request_id', requestId).maybeSingle();
+    if (existingError) return sendError(res, 503, 'write_queue_unavailable', 'تعذر قراءة سجل التحديث المعلّق؛ لم نكتب إلى الشيت.');
+
+    if (existing && (existing.ticket_number !== ticketNumber || existing.requested_by !== auth.userId
+      || !sameStringMap(existing.previous_values || {}, clientExpectedValues)
+      || !sameStringMap(existing.desired_values || {}, clientDesiredValues)
+      || [...(existing.target_columns || [])].sort().join(',') !== [...targetColumns].sort().join(','))) {
+      return sendError(res, 409, 'request_id_reused', 'معرّف الطلب مرتبط بتحديث مختلف؛ أعد تحميل التذكرة ثم احفظ من جديد.');
+    }
+    if (existing?.status === 'succeeded') {
+      return res.json({ status: 'succeeded', requestId, message: 'هذا التحديث محفوظ مسبقاً.' });
+    }
+    if (existing?.status === 'conflict') {
+      return sendError(res, 409, 'write_conflict', 'التحديث السابق متعارض؛ أعد تحميل التذكرة وراجع القيم الحالية قبل إنشاء طلب جديد.');
+    }
+    if (!(await sheetsWriteIsEnabled())) {
+      return sendError(res, 503, 'sheets_write_disabled', 'الكتابة متوقفة حتى نجاح اختبار الربط وتفعيلها من إعدادات مدير النظام.');
+    }
+
+    const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
+    if (dataset.appsScriptWriteEnabled !== true) {
+      return sendError(res, 503, 'apps_script_write_disabled', 'بوابة Apps Script مغلقة أو تعذر التحقق منها؛ لم نسجل طلباً ولم نرسل كتابة.');
+    }
+    const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
+    if (!resolution.safe) {
+      return resolution.reason === 'duplicate_ticket_number'
+        ? sendError(res, 409, 'duplicate_ticket_number', 'رقم التذكرة مكرر في الشيت؛ أوقفنا الكتابة.')
+        : sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة فارغ.');
+    }
+    const review = dataset.records.find((item) => item.ticketNumber === resolution.record.ticketNumber);
+    const currentDisplayValues = dataset.followupDisplayValuesByTicket.get(ticketNumber);
+    if (!review || !currentDisplayValues) return sendError(res, 409, 'write_baseline_unavailable', 'تعذر تحديد خلايا المتابعة بأمان.');
+
+    const requestedStatus = parsed.data.changes.followupStatus;
+    const action = requestedStatus === 'مغلق'
+      ? 'followup.close'
+      : (review.followupStatus || 'جديد') === 'جديد' && requestedStatus === 'قيد المتابعة'
+        ? 'followup.start'
+        : 'followup.update';
+    const authorization = authorizeAction({
+      role: auth.profile.role,
+      active: auth.profile.isActive,
+    }, action, reviewActionContext(review));
+    if (!authorization.allowed) {
+      return authorization.reason === 'outside_quality_scope'
+        ? sendError(res, 403, 'quality_scope_restricted', 'يقتصر تحديث مدير الجودة على الحالات المصعّدة أو المتكررة وفق بيانات الشيت الحالية.')
+        : sendError(res, 403, 'followup_forbidden', 'ليست لديك صلاحية تنفيذ تحديث المتابعة المطلوب.');
+    }
+    if (requestedStatus === 'مغلق') {
+      const effectiveConnectionStatus = Object.hasOwn(parsed.data.changes, 'connectionStatus')
+        ? parsed.data.changes.connectionStatus
+        : review.connectionStatus;
+      const effectiveIssueOngoing = Object.hasOwn(parsed.data.changes, 'issueOngoing')
+        ? parsed.data.changes.issueOngoing
+        : review.issueOngoing;
+      const effectiveActionTaken = Object.hasOwn(parsed.data.changes, 'actionTaken')
+        ? parsed.data.changes.actionTaken
+        : review.actionTaken;
+      const effectiveTraderNotes = Object.hasOwn(parsed.data.changes, 'traderNotes')
+        ? parsed.data.changes.traderNotes
+        : review.traderNotes;
+      if (effectiveIssueOngoing !== 'نعم' && effectiveIssueOngoing !== 'لا') {
+        return sendError(res, 400, 'followup_close_incomplete', 'حدد هل المشكلة ما زالت قائمة قبل إغلاق المتابعة.');
+      }
+      try {
+        closeFollowup({
+          state: {
+            status: (review.followupStatus || 'جديد') as ReviewStatus,
+            attempts: [],
+            connectionStatus: effectiveConnectionStatus as ConnectionStatus | null,
+          },
+          actionTaken: effectiveActionTaken,
+          issueOngoing: effectiveIssueOngoing === 'نعم',
+          hasFollowupPlan: Boolean(effectiveTraderNotes?.trim()),
+        });
+      } catch (error) {
+        return sendError(res, 400, 'followup_close_incomplete', error instanceof Error ? error.message : 'لم تستوفِ شروط إغلاق المتابعة.');
+      }
+    }
+
+    const priorValues: Record<string, string> = existing
+      ? existing.previous_values as Record<string, string>
+      : clientExpectedValues;
+    const desiredValues: Record<string, string | null> = existing
+      ? existing.desired_values as Record<string, string | null>
+      : clientDesiredValues;
+    const staleColumns = existing ? [] : targetColumns.filter((column) =>
+      normalizeExpectedDisplay(clientExpectedValues[column] ?? '') !== (currentDisplayValues[column] ?? ''));
+
+    const now = new Date().toISOString();
+    await ensureReviewReceipt(ticketNumber, now);
+    if (!existing) {
+      const { data: inserted, error: insertError } = await admin.from('pending_sheet_writes').insert({
+        request_id: requestId,
+        ticket_number: ticketNumber,
+        target_columns: targetColumns,
+        previous_values: priorValues,
+        desired_values: desiredValues,
+        status: staleColumns.length ? 'conflict' : 'pending',
+        attempt_count: 0,
+        requested_by: auth.userId,
+        last_error_code: staleColumns.length ? 'STALE_SOURCE' : null,
+      }).select('request_id').maybeSingle();
+      if (insertError || !inserted) return sendError(res, 503, 'write_queue_insert_failed', 'تعذر تسجيل طلب التحديث؛ لم نكتب إلى الشيت.');
+    }
+
+    if (staleColumns.length) {
+      await addAudit({
+        actorUserId: auth.userId, eventType: 'write_conflict', subjectType: 'review', ticketNumber,
+        changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'conflict',
+      });
+      return sendError(res, 409, 'write_conflict', 'تغيّرت خلايا المتابعة منذ فتح التذكرة؛ لم نكتب شيئاً. أعد تحميل التقييم وراجع القيم.');
+    }
+
+    await addAudit({
+      actorUserId: auth.userId, eventType: 'write_queued', subjectType: 'review', ticketNumber,
+      changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'info',
+    });
+
+    if (!(await sheetsWriteIsEnabled())) {
+      await admin.from('pending_sheet_writes').update({
+        status: 'failed', last_error_code: 'SHEETS_WRITE_DISABLED', updated_at: new Date().toISOString(),
+      }).eq('request_id', requestId);
+      await addAudit({
+        actorUserId: auth.userId, eventType: 'write_failed', subjectType: 'review', ticketNumber,
+        changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'failure',
+      });
+      return sendError(res, 503, 'sheets_write_disabled', 'تم إيقاف الكتابة قبل إرسال الطلب؛ بقي محفوظاً لإعادة المحاولة بعد التفعيل.');
+    }
+
+    const staleProcessingCutoff = new Date(Date.now() - 90_000).toISOString();
+    if (existing?.status === 'processing' && Date.parse(existing.updated_at) > Date.parse(staleProcessingCutoff)) {
+      return sendError(res, 409, 'write_in_progress', 'طلب التحديث نفسه قيد المعالجة؛ انتظر لحظات ثم أعد المحاولة بالمعرّف نفسه.');
+    }
+    let claim = admin.from('pending_sheet_writes').update({
+      status: 'processing',
+      attempt_count: Number(existing?.attempt_count || 0) + 1,
+      last_error_code: null,
+      updated_at: now,
+    }).eq('request_id', requestId);
+    if (existing?.status === 'processing') {
+      claim = claim.eq('status', 'processing').lt('updated_at', staleProcessingCutoff);
+    } else {
+      claim = claim.in('status', ['pending', 'failed']);
+    }
+    const { data: claimed, error: claimError } = await claim.select('request_id,attempt_count').maybeSingle();
+    if (claimError || !claimed) return sendError(res, 409, 'write_in_progress', 'تعذر حجز طلب التحديث؛ لم نرسل كتابة جديدة.');
+
+    const bridgeRequest = {
+      requestId,
+      ticketNumber,
+      expectedDisplayValues: priorValues,
+      desiredValues,
+    };
+    let bridgeResult;
+    try {
+      bridgeResult = await writeAppsScriptCells({
+        endpointUrl: GOOGLE_APPS_SCRIPT_URL,
+        secret: GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
+      }, bridgeRequest);
+    } catch (error) {
+      await admin.from('pending_sheet_writes').update({
+        status: 'failed', last_error_code: 'SHEETS_BRIDGE_UNAVAILABLE', updated_at: new Date().toISOString(),
+      }).eq('request_id', requestId);
+      await addAudit({
+        actorUserId: auth.userId, eventType: 'write_failed', subjectType: 'review', ticketNumber,
+        changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'failure',
+      });
+      const code = error instanceof SheetsBridgeError ? error.code : 'sheets_bridge_unavailable';
+      return sendError(res, 503, code, 'تعذر تأكيد نتيجة الكتابة؛ بقي الطلب محفوظاً لإعادة المحاولة الآمنة.');
+    }
+
+    if (!bridgeResult.ok) {
+      const conflict = ['write_conflict', 'duplicate_ticket_number', 'ticket_not_found'].includes(bridgeResult.error.code);
+      const errorCode = bridgeResult.error.code.toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 64);
+      await admin.from('pending_sheet_writes').update({
+        status: conflict ? 'conflict' : 'failed', last_error_code: errorCode, updated_at: new Date().toISOString(),
+      }).eq('request_id', requestId);
+      await addAudit({
+        actorUserId: auth.userId, eventType: conflict ? 'write_conflict' : 'write_failed', subjectType: 'review', ticketNumber,
+        changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues,
+        outcome: conflict ? 'conflict' : 'failure',
+      });
+      const status = bridgeResult.error.code === 'ticket_not_found' ? 404 : conflict ? 409 : 503;
+      return sendError(res, status, errorCode.toLowerCase(), conflict
+        ? 'اكتشف الجسر تعارضاً أو مشكلة في هوية التذكرة؛ لم يستبدل قيمة مختلفة.'
+        : 'رفض جسر Apps Script التحديث؛ بقي الطلب مسجلاً للمراجعة أو المحاولة الآمنة.');
+    }
+
+    let verifiedDataset: ReviewDataset;
+    try {
+      verifiedDataset = await readReviewsFromAppsScript({ forceRefresh: true });
+    } catch {
+      await admin.from('pending_sheet_writes').update({
+        status: 'failed', last_error_code: 'WRITE_VERIFY_FAILED', updated_at: new Date().toISOString(),
+      }).eq('request_id', requestId);
+      await addAudit({
+        actorUserId: auth.userId, eventType: 'write_failed', subjectType: 'review', ticketNumber,
+        changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'failure',
+      });
+      return sendError(res, 503, 'write_verify_failed', 'أرسلنا الطلب لكن تعذر تأكيد القيم بقراءة جديدة؛ أعد المحاولة بالمعرّف نفسه.');
+    }
+    const verifiedResolution = resolveUniqueTicket(verifiedDataset.allRecords, ticketNumber);
+    const verifiedReview = verifiedResolution.safe
+      ? verifiedDataset.records.find((item) => item.ticketNumber === ticketNumber)
+      : undefined;
+    const verifiedDisplay = verifiedDataset.followupDisplayValuesByTicket.get(ticketNumber);
+    const verifiedForm = verifiedReview ? formValuesFromReview(verifiedReview) : null;
+    const verified = Boolean(verifiedReview && verifiedDisplay && verifiedForm) && targetColumns.every((column) => {
+      const desired = desiredValues[column] ?? null;
+      if (column === 'K') {
+        const current = verifiedForm!.contactedAt;
+        return desired === null ? current === null : Boolean(current && Date.parse(current) === Date.parse(desired));
+      }
+      return (verifiedDisplay![column] ?? '') === (desired ?? '');
+    });
+    if (!verified) {
+      await admin.from('pending_sheet_writes').update({
+        status: 'conflict', last_error_code: 'WRITE_VERIFY_MISMATCH', updated_at: new Date().toISOString(),
+      }).eq('request_id', requestId);
+      await addAudit({
+        actorUserId: auth.userId, eventType: 'write_conflict', subjectType: 'review', ticketNumber,
+        changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'conflict',
+      });
+      return sendError(res, 409, 'write_verify_mismatch', 'لم تطابق القراءة اللاحقة القيم المطلوبة؛ أوقفنا أي إعادة كتابة تلقائية.');
+    }
+
+    await addAudit({
+      actorUserId: auth.userId, eventType: 'write_succeeded', subjectType: 'review', ticketNumber,
+      changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'success',
+    });
+    const { error: completeError } = await admin.from('pending_sheet_writes').update({
+      status: 'succeeded', last_error_code: null, updated_at: new Date().toISOString(),
+    }).eq('request_id', requestId);
+    if (completeError) return sendError(res, 503, 'write_status_unavailable', 'تم التحقق من التحديث، لكن تعذر إقفال سجل الطلب؛ أعد المحاولة بالمعرّف نفسه.');
+    return res.json({ status: 'succeeded', requestId, message: 'تم حفظ خلايا المتابعة المطلوبة والتحقق منها. لم تتغير A:J أو الصفوف.' });
+  } catch (error) {
+    if (error instanceof ServiceConfigurationError) return sendError(res, 503, 'service_not_configured', 'قاعدة التشغيل غير جاهزة؛ بقيت الكتابة مغلقة.');
+    if (error instanceof SheetsBridgeError) return sendError(res, 503, error.code, 'تعذر الاتصال بجسر Sheets؛ لم نؤكد اكتمال التحديث.');
+    if (error instanceof ReviewSheetError) return sendSheetReadError(res, error);
+    return sendError(res, 503, 'followup_write_unavailable', 'تعذر إكمال تحديث المتابعة أو تسجيله؛ لم نعتبره ناجحاً.');
+  }
+});
+apiRouter.post('/reviews/:ticketNumber/calls', requireRoles('system_admin', 'review_agent', 'quality_manager'), (_req, res) => sendError(res, 503, 'calls_write_disabled', 'تسجيل الاتصالات غير متاح حتى تهيئة قاعدة التشغيل وموافقة منفصلة؛ لم يتم حفظ أي شيء.'));
+apiRouter.get('/reports', requireRoles(...roles), async (_req, res) => {
+  try {
+    const dataset = await readReviewsFromAppsScript();
+    const countBy = (select: (review: Review) => string | null) => {
+      const counts = new Map<string, number>();
+      for (const review of dataset.records) {
+        const key = select(review)?.trim();
+        if (key) counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      return [...counts.entries()].map(([label, count]) => ({ label, count }))
+        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)).slice(0, 10);
+    };
+    const metrics = calculateDashboardMetrics(dataset.records.map(toAnalyticsRecord), dataset.syncedAt);
+    return res.json({
+      readOnly: true,
+      writeEnabled: false,
+      sourceReadAt: dataset.syncedAt,
+      rowsSeen: dataset.rowsSeen,
+      rowsAccepted: dataset.rowsAccepted,
+      rowsRejected: dataset.rowsRejected,
+      duplicateTickets: dataset.duplicateTickets,
+      missingTicketCount: dataset.missingTicketCount,
+      statusBreakdown: countBy((review) => review.operationalStatus),
+      reasonBreakdown: countBy((review) => review.dissatisfactionReason),
+      repeatedStores: metrics.repeatedStores,
+      topStores: metrics.topStores,
+    });
+  } catch (error) {
+    return sendSheetReadError(res, error);
+  }
+});
+apiRouter.get('/call-script', requireRoles(...roles), (_req, res) => res.json(CALL_SCRIPT));
+
+apiRouter.get('/sync/status', requireRoles('system_admin', 'company_manager', 'quality_manager'), (_req, res) => res.json({
+  sync: {
+    status: appConfiguration.sheetsReadConfigured ? 'idle' : 'not_configured',
+    last_attempt_at: null, last_success_at: null, rows_seen: 0, rows_accepted: 0, rows_rejected: 0, error_code: null,
+  },
+  writeEnabled: false,
+}));
+
+apiRouter.post('/sync', requireRoles('system_admin'), async (_req, res) => {
+  try {
+    const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
+    return res.json({
+      ok: true,
+      mode: 'read_only',
+      writeEnabled: false,
+      syncedAt: dataset.syncedAt,
+      rowsSeen: dataset.rowsSeen,
+      rowsAccepted: dataset.rowsAccepted,
+      rowsRejected: dataset.rowsRejected,
+      duplicateTickets: dataset.duplicateTickets,
+      missingTicketCount: dataset.missingTicketCount,
+      message: 'تمت قراءة المصدر والتحقق من أرقام التذاكر فقط؛ لم تُكتب بيانات إلى الشيت أو قاعدة التشغيل.',
+    });
+  } catch (error) {
+    return sendSheetReadError(res, error);
+  }
+});
 
 apiRouter.get('/alerts', async (req, res) => {
   try {
@@ -408,15 +1057,89 @@ apiRouter.get('/settings', requireRoles('system_admin'), async (_req, res) => {
       .select('setting_key,setting_value,updated_at')
       .in('setting_key', ['sheets_write_enabled', 'bootstrap_used']);
     if (error) return sendError(res, 503, 'settings_unavailable', 'تعذر تحميل إعدادات التشغيل.');
+    const writeGates = await getSheetsWriteGateStatus({ forceRefresh: true });
     return res.json({
-      sheetsReadConfigured: false,
-      sheetsWriteEnabled: false,
+      sheetsReadConfigured: appConfiguration.sheetsReadConfigured,
+      ...writeGates,
       bootstrapUsed: Boolean(data?.find((row) => row.setting_key === 'bootstrap_used')?.setting_value),
       settings: data || [],
-      note: 'اتصال Google المتاح لجلسة البناء لا ينتقل تلقائياً إلى الخادم المنشور.',
+      note: 'تُعرض بوابتا Supabase وApps Script منفصلتين؛ تكون الكتابة مفعّلة فقط عند نجاح قراءتهما معاً، وأي تعذر في التحقق يغلقها.',
     });
   } catch {
-    return res.json({ sheetsReadConfigured: false, sheetsWriteEnabled: false, bootstrapUsed: false, settings: [], note: 'مفاتيح الخادم غير مهيأة بعد.' });
+    return sendError(res, 503, 'settings_unavailable', 'تعذر قراءة إعدادات التشغيل من قاعدة البيانات؛ بقيت الكتابة مغلقة.');
+  }
+});
+
+apiRouter.patch('/settings/sheets-write', requireRoles('system_admin'), async (req, res) => {
+  const parsed = settingToggleSchema.safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_setting', 'قيمة تفعيل الكتابة غير صالحة.');
+  const actor = authOf(req);
+  try {
+    const admin = getAdminClient();
+    if (parsed.data.enabled) {
+      if (!appConfiguration.sheetsReadConfigured || !appConfiguration.supabaseConfigured) {
+        return sendError(res, 503, 'sheets_write_not_ready', 'يلزم إعداد اتصال Sheets وقاعدة التشغيل أولاً؛ لم يتم التفعيل.');
+      }
+      const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
+      if (dataset.appsScriptWriteEnabled !== true) {
+        return sendError(res, 409, 'apps_script_write_disabled', 'بوابة الكتابة المستقلة في Apps Script مغلقة أو غير مؤكدة؛ لم نفعّل بوابة التطبيق.');
+      }
+      if (dataset.duplicateTickets.length || dataset.missingTicketCount) {
+        return sendError(res, 409, 'sheets_source_not_safe', 'تعذر التفعيل: أصلح أرقام التذاكر المكررة أو الفارغة في المصدر ثم أعد اختبار القراءة. لم تتغير بيانات الشيت.');
+      }
+    }
+    const { data: previous, error: previousError } = await admin.from('app_settings')
+      .select('setting_value').eq('setting_key', 'sheets_write_enabled').limit(1).maybeSingle();
+    if (previousError || !previous) return sendError(res, 503, 'settings_unavailable', 'إعداد الكتابة غير متاح؛ بقيت الكتابة مغلقة.');
+    if (typeof previous.setting_value !== 'boolean') {
+      return sendError(res, 503, 'settings_invalid', 'قيمة بوابة الكتابة غير صالحة؛ أبقينا الكتابة مغلقة.');
+    }
+    const savedAt = new Date().toISOString();
+    const { data: saved, error: saveError } = await admin.from('app_settings').upsert({
+      setting_key: 'sheets_write_enabled',
+      setting_value: parsed.data.enabled,
+      updated_by: actor.userId,
+      updated_at: savedAt,
+    }, { onConflict: 'setting_key' }).select('setting_value,updated_at').maybeSingle();
+    if (saveError || !saved || saved.setting_value !== parsed.data.enabled) {
+      return sendError(res, 503, 'setting_save_failed', 'تعذر تأكيد حفظ إعداد الكتابة؛ لم نعتبر التغيير ناجحاً.');
+    }
+    if (previous.setting_value !== parsed.data.enabled) {
+      try {
+        await addAudit({ actorUserId: actor.userId, eventType: 'setting_changed', subjectType: 'system', outcome: 'success' });
+      } catch {
+        if (parsed.data.enabled) {
+          const { data: rolledBack, error: rollbackError } = await admin.from('app_settings')
+            .update({
+              setting_value: previous.setting_value,
+              updated_by: actor.userId,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('setting_key', 'sheets_write_enabled')
+            .eq('setting_value', parsed.data.enabled)
+            .eq('updated_at', saved.updated_at)
+            .select('setting_key').maybeSingle();
+          if (rollbackError || !rolledBack) {
+            return sendError(res, 503, 'setting_audit_state_uncertain', 'تعذر تأكيد سجل التدقيق أو التحقق من إعادة بوابة Supabase إلى الإغلاق؛ لا تستخدم الكتابة حتى تعيد تحميل الحالة وتتحقق من البوابتين.');
+          }
+          return sendError(res, 503, 'setting_audit_failed', 'تعذر تأكيد سجل التدقيق؛ أُعيدت بوابة Supabase إلى حالتها السابقة وتحققنا من ذلك. لم نعتبر التفعيل ناجحاً.');
+        }
+        return sendError(res, 503, 'setting_audit_failed_after_disable', 'تم إغلاق بوابة Supabase للكتابة، لكن تعذر تأكيد سجل التدقيق. بقيت الكتابة مرفوضة؛ أعد تحميل الحالة وراجع سجل التدقيق.');
+      }
+    }
+    const writeGates = await getSheetsWriteGateStatus({ forceRefresh: true });
+    if (parsed.data.enabled && !writeGates.sheetsWriteEnabled) {
+      return sendError(res, 503, 'sheets_write_gate_verification_failed', 'حُفظت بوابة التطبيق وسُجل التدقيق، لكن لم نؤكد أن بوابة Apps Script ما زالت مفتوحة؛ الطلبات إلى الشيت تبقى مرفوضة حتى تجتمع البوابتان.');
+    }
+    return res.json({ ok: true, ...writeGates, message: parsed.data.enabled
+      ? 'تم تفعيل كتابة حقول المتابعة K:U بعد تأكيد فتح البوابتين والتحقق من المصدر.'
+      : 'تم إيقاف بوابة التطبيق للكتابة إلى الشيت.' });
+  } catch (error) {
+    if (error instanceof ServiceConfigurationError) return sendError(res, 503, 'service_not_configured', 'قاعدة التشغيل غير جاهزة؛ بقيت الكتابة مغلقة.');
+    if (error instanceof SheetsBridgeError || error instanceof ReviewSheetError) {
+      return sendError(res, 503, 'sheets_read_failed', 'فشل التحقق الفعلي من الشيت؛ لم يتم تفعيل الكتابة.');
+    }
+    return sendError(res, 503, 'setting_save_failed', 'تعذر تحديث إعداد الكتابة؛ لم يتم تأكيد التغيير.');
   }
 });
 
