@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Check, Clock3, FileText, History, LoaderCircle, Phone, ShieldAlert, UserRound, Star } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
@@ -455,7 +455,7 @@ export function ReviewDetailPage() {
             {editorAllowed && <p className="form-microcopy">يمكن لمدير النظام ومدير الشركة ومدير الجودة إسناد التذكرة لأي حساب من شاشة «الاتصالات»؛ موظف التقييمات يسندها لنفسه فقط.</p>}
           </Panel>
 
-          <Panel title="حقول المتابعة" subtitle="التحديث الجزئي يقتصر على خلايا K:U التي يملك الحساب منحتها؛ كل قيمة تُقارن بخط أساس القراءة.">
+          <Panel title="حقول المتابعة" subtitle="حقول K:U حسب منح الحساب؛ الحقول ذات القوائم تسمح بالاختيار من القائمة أو الكتابة اليدوية. حالة المتابعة وهل المشكلة قائمة تُختار من القائمة فقط.">
             {!editorAllowed && <Notice title="صلاحية قراءة فقط" tone="info">حسابك لا يملك صلاحية تعديل حقول المتابعة.</Notice>}
             {!detail.permissionsAvailable && <Notice title="صلاحيات الأعمدة غير متاحة" tone="warning">أوقفنا الحفظ حتى يمكن التحقق من المنح الحالية.</Notice>}
             {!writeEnabled && <Notice title="الحفظ متوقف حالياً" tone="warning">قراءة الشيت متاحة، لكن الكتابة العامة تبقى مغلقة حتى تفعيلها صراحةً.</Notice>}
@@ -464,13 +464,13 @@ export function ReviewDetailPage() {
               <form onSubmit={saveFollowup} className="form-grid followup-form">
                 <fieldset className="action-fields" disabled={busy || !editorAllowed || !writeEnabled || !detail.permissionsAvailable || !canEditFollowup || detail.duplicateTicket || Boolean(pendingWrite) || Boolean(pendingCellWrite)}>
                 <FormField label="تاريخ ووقت الاتصال"><input type="datetime-local" value={toLocalInput(form.contactedAt)} onChange={(event) => update('contactedAt', event.target.value ? new Date(event.target.value).toISOString() : '')} disabled={!detail.editableColumns.includes('K')} /></FormField>
-                <ListSelect label="حالة الاتصال" value={form.connectionStatus} values={SHEET_LISTS.connectionStatus} onChange={(v) => update('connectionStatus', v)} disabled={!detail.editableColumns.includes('L')} />
-                <ListSelect label="سبب عدم الرضا" value={form.dissatisfactionReason} values={SHEET_LISTS.dissatisfactionReason} onChange={(v) => update('dissatisfactionReason', v)} disabled={!detail.editableColumns.includes('M')} />
-                <ListSelect label="الجهة المسؤولة" value={form.responsibleParty} values={SHEET_LISTS.responsibleParty} onChange={(v) => update('responsibleParty', v)} disabled={!detail.editableColumns.includes('N')} />
+                <ComboSelect label="حالة الاتصال" value={form.connectionStatus} values={SHEET_LISTS.connectionStatus} onChange={(v) => update('connectionStatus', v)} disabled={!detail.editableColumns.includes('L')} />
+                <ComboSelect label="سبب عدم الرضا" value={form.dissatisfactionReason} values={SHEET_LISTS.dissatisfactionReason} onChange={(v) => update('dissatisfactionReason', v)} disabled={!detail.editableColumns.includes('M')} />
+                <ComboSelect label="الجهة المسؤولة" value={form.responsibleParty} values={SHEET_LISTS.responsibleParty} onChange={(v) => update('responsibleParty', v)} disabled={!detail.editableColumns.includes('N')} />
                 <ListSelect label="هل المشكلة قائمة؟" value={form.issueOngoing} values={SHEET_LISTS.issueOngoing} onChange={(v) => update('issueOngoing', v)} disabled={!detail.editableColumns.includes('O')} />
-                <ListSelect label="الإجراء المتخذ" value={form.actionTaken} values={SHEET_LISTS.actionTaken} onChange={(v) => update('actionTaken', v)} disabled={!detail.editableColumns.includes('P')} />
-                <ListSelect label="الرضا بعد الاتصال" value={form.satisfaction} values={SHEET_LISTS.satisfaction} onChange={(v) => update('satisfaction', v)} disabled={!detail.editableColumns.includes('Q')} />
-                <ListSelect label="وضع التاجر" value={form.traderStatus} values={SHEET_LISTS.traderStatus} onChange={(v) => update('traderStatus', v)} disabled={!detail.editableColumns.includes('R')} />
+                <ComboSelect label="الإجراء المتخذ" value={form.actionTaken} values={SHEET_LISTS.actionTaken} onChange={(v) => update('actionTaken', v)} disabled={!detail.editableColumns.includes('P')} />
+                <ComboSelect label="الرضا بعد الاتصال" value={form.satisfaction} values={SHEET_LISTS.satisfaction} onChange={(v) => update('satisfaction', v)} disabled={!detail.editableColumns.includes('Q')} />
+                <ComboSelect label="وضع التاجر" value={form.traderStatus} values={SHEET_LISTS.traderStatus} onChange={(v) => update('traderStatus', v)} disabled={!detail.editableColumns.includes('R')} />
                 <ListSelect label="حالة المتابعة" value={form.followupStatus} values={SHEET_LISTS.followupStatus} onChange={(v) => update('followupStatus', v)} disabled={!detail.editableColumns.includes('T')} />
                 <FormField label="الموظف الذي اتصل"><input value={form.contactedBy} onChange={(event) => update('contactedBy', event.target.value)} maxLength={160} disabled={!detail.editableColumns.includes('U')} /></FormField>
                 <div className="form-field field-wide"><FormField label="ملاحظات التاجر وخطة المتابعة" hint="إذا ظلت المشكلة قائمة، دوّن هنا الخطوة التالية. لا تُدخل بيانات مالية أو وعوداً غير مصرح بها."><textarea rows={4} value={form.traderNotes} onChange={(event) => update('traderNotes', event.target.value)} maxLength={3000} placeholder="اكتب ملاحظة التاجر وخطوة المتابعة عند الحاجة…" disabled={!detail.editableColumns.includes('S')} /></FormField></div>
@@ -516,6 +516,55 @@ export function ReviewDetailPage() {
 
 function ReadOnlyField({ label, value, mono, wide, icon }: { label: string; value: string | number | null | undefined; mono?: boolean; wide?: boolean; icon?: React.ReactNode }) {
   return <div className={`readonly-field ${wide ? 'field-wide' : ''}`}><span>{label}</span><strong className={mono ? 'mono-value' : ''}>{icon}{value || '—'}</strong></div>;
+}
+
+
+function ComboSelect({ label, value, values, onChange, disabled = false }: { label: string; value: string; values: readonly string[]; onChange: (value: string) => void; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const isLegacy = Boolean(value && !values.includes(value));
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (event: MouseEvent) => {
+      if (root.current && !root.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey); };
+  }, [open]);
+
+  const needle = value.trim().toLocaleLowerCase();
+  const filtered = needle && !values.includes(value)
+    ? values.filter((item) => item.toLocaleLowerCase().includes(needle))
+    : values;
+
+  return (
+    <FormField label={label} hint={isLegacy ? 'قيمة مكتوبة يدوياً في الشيت — يمكن تعديلها أو اختيار قيمة من القائمة.' : 'اختر من القائمة أو اكتب قيمة جديدة.'}>
+      <div className="combo-select" ref={root}>
+        <input
+          value={value}
+          onChange={(event) => { onChange(event.target.value); setOpen(true); }}
+          onFocus={() => setOpen(true)}
+          disabled={disabled}
+          maxLength={160}
+          placeholder="اختر من القائمة أو اكتب…"
+          autoComplete="off"
+        />
+        <button type="button" className="combo-toggle" onClick={() => setOpen((current) => !current)} disabled={disabled} aria-label="فتح القائمة" aria-expanded={open}>▾</button>
+        {open && (
+          <ul className="combo-list" role="listbox">
+            {filtered.length ? filtered.map((item) => (
+              <li key={item}>
+                <button type="button" className={item === value ? 'combo-option is-selected' : 'combo-option'} onMouseDown={(event) => event.preventDefault()} onClick={() => { onChange(item); setOpen(false); }}>{item}</button>
+              </li>
+            )) : <li className="combo-empty">ما فيش قيمة مطابقة في القائمة؛ الكتابة اليدوية مسموحة.</li>}
+          </ul>
+        )}
+      </div>
+    </FormField>
+  );
 }
 
 function ListSelect({ label, value, values, onChange, disabled = false }: { label: string; value: string; values: readonly string[]; onChange: (value: string) => void; disabled?: boolean }) {

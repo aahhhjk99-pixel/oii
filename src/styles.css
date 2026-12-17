@@ -347,3 +347,14 @@ textarea { resize: vertical; line-height: 1.8; }
   .queue-card { grid-template-columns: 1fr; }
   .queue-card-side { align-items: flex-start; }
 }
+
+/* ---------- Combobox (list or free text) ---------- */
+.combo-select { position: relative; display: flex; align-items: stretch; }
+.combo-select input { flex: 1; border-radius: 8px 0 0 8px; }
+.combo-toggle { border: 1px solid var(--line); border-right: 0; background: var(--canvas); color: var(--muted); font-size: 11px; padding: 0 10px; border-radius: 0 8px 8px 0; cursor: pointer; }
+.combo-toggle:hover { color: var(--plum); }
+.combo-toggle:disabled { cursor: default; opacity: .6; }
+.combo-list { position: absolute; z-index: 30; top: calc(100% + 4px); right: 0; left: 0; max-height: 220px; overflow: auto; margin: 0; padding: 4px; list-style: none; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 28px rgba(43,30,59,.14); }
+.combo-option { display: block; width: 100%; text-align: right; border: 0; background: transparent; font: inherit; font-size: 12px; padding: 7px 9px; border-radius: 7px; cursor: pointer; color: var(--ink); }
+.combo-option:hover, .combo-option.is-selected { background: var(--plum-soft); color: var(--plum-dark); }
+.combo-empty { padding: 7px 9px; font-size: 10px; color: var(--muted); }

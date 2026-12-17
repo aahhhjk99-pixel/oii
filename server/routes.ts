@@ -271,6 +271,11 @@ function formValuesToColumns(values: Record<string, string | null>): Record<stri
   return output;
 }
 
+/** Fields that accept a list value or free text typed by the employee. */
+const CUSTOM_TEXT_FIELDS = new Set<FollowupFormField>([
+  'connectionStatus', 'dissatisfactionReason', 'responsibleParty', 'actionTaken', 'satisfaction', 'traderStatus',
+]);
+
 function validateFollowupChanges(changes: Record<string, string | null>) {
   const fields = Object.keys(changes);
   if (fields.some((field) => !Object.hasOwn(FORM_FIELD_TO_SHEET_FIELD, field))) {
@@ -294,8 +299,11 @@ function validateFollowupChanges(changes: Record<string, string | null>) {
       throw new Error('صيغة تاريخ الاتصال غير صالحة.');
     }
     if (field === 'contactedBy' && value.length > 160) throw new Error('اسم الموظف أطول من الحد المسموح.');
+    if (value.length > 160) throw new Error('القيمة أطول من الحد المسموح (160 حرفاً).');
     const options = optionLists[field];
-    if (options && value && !options.includes(value)) throw new Error(`الخيار المرسل للحقل ${field} غير موجود في القائمة الأصلية.`);
+    if (options && value && !options.includes(value) && !CUSTOM_TEXT_FIELDS.has(field)) {
+      throw new Error(`الخيار المرسل للحقل ${field} غير موجود في القائمة الأصلية.`);
+    }
   }
 
   const domainChanges: Record<string, unknown> = {};
