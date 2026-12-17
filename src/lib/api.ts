@@ -1,0 +1,60 @@
+import type { ApiErrorPayload } from '../types';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: unknown;
+
+  constructor(message: string, status: number, code = 'request_failed', details?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export async function apiFetch<T>(
+  path: string,
+  accessToken?: string | null,
+  init: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set('Accept', 'application/json');
+  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
+
+  let response: Response;
+  try {
+    response = await fetch(path, { ...init, headers, credentials: 'same-origin' });
+  } catch {
+    throw new ApiError('تعذر الاتصال بالخادم حالياً.', 0, 'network_error');
+  }
+
+  const body = await response.json().catch(() => ({})) as ApiErrorPayload & Record<string, unknown>;
+  if (!response.ok) {
+    throw new ApiError(
+      body.error?.message || 'تعذر إكمال الطلب.',
+      response.status,
+      body.error?.code || 'request_failed',
+      body.error?.details,
+    );
+  }
+  return body as T;
+}
+
+export function formatArabicDate(value: string | null | undefined, withTime = false): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return value;
+  return new Intl.DateTimeFormat('ar-LY', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    ...(withTime ? { hour: '2-digit', minute: '2-digit' } : {}),
+  }).format(date);
+}
+
+export function formatNumber(value: number | null | undefined): string {
+  return value === null || value === undefined ? '—' : new Intl.NumberFormat('ar-LY').format(value);
+}

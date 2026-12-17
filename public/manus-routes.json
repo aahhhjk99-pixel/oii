@@ -1,0 +1,16 @@
+{
+  "routes": [
+    { "path": "/", "title": "لوحة التحكم" },
+    { "path": "/reviews", "title": "التقييمات" },
+    { "path": "/reviews/:ticketNumber", "title": "تفاصيل التقييم" },
+    { "path": "/alerts", "title": "التنبيهات" },
+    { "path": "/reports", "title": "التقارير" },
+    { "path": "/calls", "title": "سجل الاتصالات" },
+    { "path": "/audit", "title": "سجل التدقيق" },
+    { "path": "/users", "title": "إدارة الحسابات" },
+    { "path": "/settings", "title": "الإعدادات" },
+    { "path": "/login", "title": "تسجيل الدخول" },
+    { "path": "/bootstrap", "title": "إعداد مدير النظام الأول" },
+    { "path": "/change-password", "title": "تغيير كلمة المرور" }
+  ]
+}
