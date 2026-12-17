@@ -1291,7 +1291,7 @@ apiRouter.post('/alerts/send', requireRoles('system_admin', 'company_manager', '
     }]);
     await addAudit({
       actorUserId: auth.userId, eventType: 'notification_created', subjectType: 'system',
-      newValues: { type: 'manual', audience: input.audience, role: targetRole, recipients: recipients.length }, outcome: 'info',
+      newValues: {}, outcome: 'info',
     });
     return res.json({ sent, message: sent ? `تم إرسال الإشعار إلى ${sent} حساب.` : 'لم يُرسل إشعار جديد.' });
   } catch {
@@ -1375,8 +1375,8 @@ apiRouter.post('/reviews/:ticketNumber/calls', requireRoles('system_admin', 'qua
     await addAudit({
       actorUserId: auth.userId, eventType: 'call_logged', subjectType: 'review', ticketNumber,
       changedColumns: ['K', 'L', 'U'],
-      oldValues: { attempt: attemptNumber - 1, connectionStatus: displayValues.L ?? '' },
-      newValues: { attempt: attemptNumber, outcome: input.outcome, connectionStatus }, outcome: 'success',
+      oldValues: { L: displayValues.L ?? '' },
+      newValues: { K: now, L: connectionStatus, U: auth.profile.fullName }, outcome: 'success',
     });
     const sheetUpdate = {
       changes: { contactedAt: now, connectionStatus, contactedBy: auth.profile.fullName },
@@ -1543,7 +1543,7 @@ apiRouter.post('/reviews/:ticketNumber/assign', requireRoles('system_admin', 'co
     }
     await addAudit({
       actorUserId: auth.userId, eventType: 'assignment_changed', subjectType: 'user', subjectUserId: target || previous?.assigned_to || auth.userId,
-      newValues: { ticket: ticketNumber, assignedTo: target }, outcome: 'info',
+      newValues: {}, outcome: 'info',
     });
     return res.json({ ok: true, assignedTo: target, message: target ? 'تم إسناد التذكرة.' : 'تم إلغاء الإسناد.' });
   } catch {
@@ -1673,11 +1673,6 @@ export async function runNotificationSweep(): Promise<void> {
   } catch (error) {
     console.error('[notifications] sweep failed', error instanceof Error ? error.message.slice(0, 80) : 'unknown');
     if (!errorCode) errorCode = 'SWEEP_FAILED';
-    await admin.from('audit_events').insert({
-      actor_user_id: null, event_type: 'sync_failed', subject_type: 'system', subject_user_id: null, ticket_number: null,
-      changed_columns: [], old_values: {}, new_values: { sweep: 'notifications', stage: errorCode, reason: (error instanceof Error ? error.message : 'unknown').slice(0, 200) },
-      outcome: 'failure',
-    }).then(() => undefined, () => undefined);
   } finally {
     sweepRunning = false;
     await admin.from('sync_state').upsert({
