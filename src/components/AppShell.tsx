@@ -1,7 +1,8 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
+import { getLang, setLang } from '../lib/i18n';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, BarChart3, Bell, ClipboardList, FileClock, LayoutDashboard,
+  Activity, BarChart3, Bell, Languages, ClipboardList, FileClock, LayoutDashboard,
   LogOut, Menu, Phone, Settings, ShieldCheck, Star, Users, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -136,6 +137,7 @@ export function AppShell() {
             <div className="breadcrumb"><span>النورس</span><i>/</i><strong>{title}</strong></div>
           </div>
           <div className="topbar-end">
+            <button type="button" className="icon-button" title={getLang() === 'en' ? 'التبديل إلى العربية' : 'Switch to English'} aria-label="Switch language" onClick={() => { const next = getLang() === 'en' ? 'ar' : 'en'; setLang(next); window.location.reload(); }}><Languages size={18} /></button>
             <Link to="/alerts" className="topbar-alert" aria-label={unread ? `التنبيهات (${unread} غير مقروءة)` : 'التنبيهات'}><Bell size={19} />{unread > 0 && <span className="topbar-alert-dot topbar-alert-count">{unreadLabel}</span>}</Link>
             <div className="user-chip">
               <span className="user-avatar">{initial}</span>
