@@ -4,7 +4,7 @@ import { ArrowLeft, KeyRound, LockKeyhole, Mail, ShieldCheck } from 'lucide-reac
 import { AppShell } from './components/AppShell';
 import { EmptyState, FormField, LoadingState, Notice } from './components/ui';
 import { useAuth } from './contexts/AuthContext';
-import type { SystemRole } from './domain/types';
+import { firstAllowedPath } from './domain/permissions';
 import { apiFetch } from './lib/api';
 // Pages are code-split so the login screen loads a much smaller bundle.
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((module) => ({ default: module.DashboardPage })));
@@ -17,6 +17,7 @@ const PerformancePage = lazy(() => import('./pages/OperationalPages').then((modu
 const CallsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.CallsPage })));
 const ReportsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.ReportsPage })));
 const SettingsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.SettingsPage })));
+const AccessPage = lazy(() => import('./pages/AccessPage').then((module) => ({ default: module.AccessPage })));
 const UsersPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.UsersPage })));
 
 function RequireAuth() {
@@ -224,12 +225,12 @@ function ChangePasswordPage() {
   );
 }
 
-function Guarded({ children, roles }: { children: ReactNode; roles: readonly SystemRole[] }) {
-  const { loading, session, profile } = useAuth();
+function Guarded({ children, perm }: { children: ReactNode; perm: string }) {
+  const { loading, session, profile, can, permissions } = useAuth();
   if (loading) return <div className="full-screen-state"><LoadingState /></div>;
   if (!session) return <Navigate to="/login" replace />;
   if (profile?.mustChangePassword) return <Navigate to="/change-password" replace />;
-  if (!profile || !roles.includes(profile.role)) return <Navigate to="/" replace />;
+  if (!profile || !can(perm)) return <Navigate to={firstAllowedPath(permissions)} replace />;
   return <>{children}</>;
 }
 
@@ -242,17 +243,18 @@ export function App() {
         <Route path="/change-password" element={<ChangePasswordPage />} />
         <Route element={<RequireAuth />}>
           <Route element={<AppShell />}>
-            <Route index element={<DashboardPage />} />
-            <Route path="reviews" element={<ReviewsPage />} />
-            <Route path="reviews/:ticketNumber" element={<ReviewDetailPage />} />
-            <Route path="alerts" element={<AlertsPage />} />
-            <Route path="reports" element={<ReportsPage />} />
-            <Route path="calls" element={<CallsPage />} />
-            <Route path="preferences" element={<PreferencesPage />} />
-            <Route path="performance" element={<Guarded roles={['system_admin', 'company_manager', 'quality_manager', 'review_agent']}><PerformancePage /></Guarded>} />
-            <Route path="audit" element={<Guarded roles={['system_admin']}><AuditPage /></Guarded>} />
-            <Route path="users" element={<Guarded roles={['system_admin']}><UsersPage /></Guarded>} />
-            <Route path="settings" element={<Guarded roles={['system_admin']}><SettingsPage /></Guarded>} />
+            <Route index element={<Guarded perm="page_dashboard"><DashboardPage /></Guarded>} />
+            <Route path="reviews" element={<Guarded perm="page_reviews"><ReviewsPage /></Guarded>} />
+            <Route path="reviews/:ticketNumber" element={<Guarded perm="page_review_detail"><ReviewDetailPage /></Guarded>} />
+            <Route path="alerts" element={<Guarded perm="page_alerts"><AlertsPage /></Guarded>} />
+            <Route path="reports" element={<Guarded perm="page_reports"><ReportsPage /></Guarded>} />
+            <Route path="calls" element={<Guarded perm="page_calls"><CallsPage /></Guarded>} />
+            <Route path="preferences" element={<Guarded perm="page_preferences"><PreferencesPage /></Guarded>} />
+            <Route path="performance" element={<Guarded perm="page_performance"><PerformancePage /></Guarded>} />
+            <Route path="audit" element={<Guarded perm="page_audit"><AuditPage /></Guarded>} />
+            <Route path="users" element={<Guarded perm="page_users"><UsersPage /></Guarded>} />
+            <Route path="access" element={<Guarded perm="page_access"><AccessPage /></Guarded>} />
+            <Route path="settings" element={<Guarded perm="page_settings"><SettingsPage /></Guarded>} />
           </Route>
         </Route>
         <Route path="*" element={<div className="full-screen-state"><div className="auth-card"><EmptyState icon={<ShieldCheck size={28} />} title="الصفحة غير موجودة" description="المسار المطلوب غير متاح." /></div></div>} />

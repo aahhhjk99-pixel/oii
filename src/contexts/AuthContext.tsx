@@ -10,6 +10,7 @@ import {
 import type { Session, SupabaseClient } from '@supabase/supabase-js';
 import { apiFetch } from '../lib/api';
 import { getSupabaseClient } from '../lib/supabase';
+import { setPermissionSnapshot } from '../lib/access';
 import type { PublicConfig, UserProfile } from '../types';
 
 interface AuthContextValue {
@@ -17,6 +18,9 @@ interface AuthContextValue {
   client: SupabaseClient | null;
   session: Session | null;
   profile: UserProfile | null;
+  /** Effective permission keys for this account (pages, actions, widgets). */
+  permissions: ReadonlySet<string>;
+  can: (permission: string) => boolean;
   loading: boolean;
   profileError: string | null;
   refreshConfig: () => Promise<void>;
@@ -35,6 +39,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [permissions, setPermissions] = useState<ReadonlySet<string>>(() => new Set());
 
   const refreshProfile = useCallback(async () => {
     const token = session?.access_token;
@@ -43,8 +48,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return null;
     }
     try {
-      const result = await apiFetch<{ profile: UserProfile }>('/api/me', token);
+      const result = await apiFetch<{ profile: UserProfile; permissions?: string[]; permissionsUnavailable?: boolean }>('/api/me', token);
       setProfile(result.profile);
+      if (!result.permissionsUnavailable) { setPermissions(new Set(result.permissions || [])); setPermissionSnapshot(result.permissions || []); }
       setProfileError(null);
       return result.profile;
     } catch (error) {
@@ -132,6 +138,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refreshConfig();
   }, [session?.access_token, refreshConfig]);
 
+  // Permissions change instantly on the server; the client re-reads them periodically
+  // and whenever the tab regains focus, so toggles apply without re-login.
+  useEffect(() => {
+    if (!session?.access_token) { setPermissions(new Set()); setPermissionSnapshot([]); return; }
+    const timer = window.setInterval(() => void refreshProfile(), 25_000);
+    const onVisible = () => { if (document.visibilityState === 'visible') void refreshProfile(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+  }, [session?.access_token, refreshProfile]);
+
+  const can = useCallback((permission: string) => permissions.has(permission), [permissions]);
+
   const signIn = useCallback(async (email: string, password: string) => {
     if (!client) throw new Error('خدمة الدخول غير مهيأة بعد.');
     const { data, error } = await client.auth.signInWithPassword({ email, password });
@@ -146,11 +164,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await client?.auth.signOut();
     setSession(null);
     setProfile(null);
+    setPermissions(new Set());
   }, [client]);
 
   const value = useMemo<AuthContextValue>(() => ({
-    config, client, session, profile, loading, profileError, refreshConfig, refreshProfile, signIn, signOut,
-  }), [config, client, session, profile, loading, profileError, refreshConfig, refreshProfile, signIn, signOut]);
+    config, client, session, profile, permissions, can, loading, profileError, refreshConfig, refreshProfile, signIn, signOut,
+  }), [config, client, session, profile, permissions, can, loading, profileError, refreshConfig, refreshProfile, signIn, signOut]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

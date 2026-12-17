@@ -15,6 +15,8 @@ import type { ConnectionStatus, ReviewRecord, ReviewStatus, SystemRole } from '.
 import type { Review } from '../src/types';
 import { CALL_SCRIPT } from '../src/data/callScript';
 import { authOf, invalidateAllAuth, invalidateAuthUser, requireAuth, requireRoles } from './auth';
+import { assertKnownPermissions, bumpAccessVersion, currentAccessVersion, permissionsForUser, rawAccessContext, requirePerm } from './permissions';
+import { PERMISSIONS } from '../src/domain/permissions';
 import {
   appConfiguration, GOOGLE_APPS_SCRIPT_URL, GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
   NAWRAS_BOOTSTRAP_TOKEN, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL,
@@ -37,7 +39,11 @@ const updateUserSchema = z.object({
   role: z.enum(['company_manager', 'quality_manager', 'review_agent', 'viewer']).optional(),
   isActive: z.boolean().optional(),
   telegramChatId: z.union([z.string().trim().regex(/^-?\d{5,20}$/), z.null()]).optional(),
-}).refine((value) => value.role !== undefined || value.isActive !== undefined || value.telegramChatId !== undefined);
+  fullName: z.string().trim().min(1).max(160).optional(),
+  email: z.string().trim().email().max(320).optional(),
+  password: z.string().min(12).max(128).optional(),
+  mustChangePassword: z.boolean().optional(),
+}).refine((value) => Object.keys(value).length > 0);
 const bootstrapSchema = z.object({
   fullName: z.string().trim().min(1).max(160),
   email: z.string().trim().email().max(320),
@@ -402,7 +408,7 @@ function publicConfig() {
 
 apiRouter.get('/health', (_req, res) => res.status(200).json({ ok: true, service: 'nawras-api' }));
 apiRouter.get('/public-config', (_req, res) => res.status(200).json(publicConfig()));
-apiRouter.get('/sheets/write-status', requireAuth, requireRoles(...roles), async (_req, res) => {
+apiRouter.get('/sheets/write-status', requireAuth, requirePerm('page_reviews'), async (_req, res) => {
   res.status(200).json(await getSheetsWriteGateStatus({ forceRefresh: true }));
 });
 
@@ -503,9 +509,16 @@ apiRouter.post('/setup/bootstrap', async (req, res) => {
 
 apiRouter.use(requireAuth);
 
-apiRouter.get('/me', (req, res) => {
-  const profile = authOf(req).profile;
-  return res.json({ profile });
+apiRouter.get('/me', async (req, res) => {
+  const auth = authOf(req);
+  let permissions: string[] = [];
+  let unavailable = false;
+  try {
+    permissions = [...(await permissionsForUser(auth.userId, auth.profile.role))];
+  } catch {
+    unavailable = true;
+  }
+  return res.json({ profile: auth.profile, permissions, permissionsUnavailable: unavailable, accessVersion: currentAccessVersion() });
 });
 
 apiRouter.post('/me/password-changed', async (req, res) => {
@@ -528,7 +541,7 @@ apiRouter.post('/me/password-changed', async (req, res) => {
   }
 });
 
-apiRouter.get('/dashboard', requireRoles(...roles), async (_req, res) => {
+apiRouter.get('/dashboard', requirePerm('page_dashboard'), async (_req, res) => {
   try {
     const dataset = await readReviewsFromAppsScript();
     const computed = calculateDashboardMetrics(dataset.records.map(toAnalyticsRecord), dataset.syncedAt);
@@ -571,7 +584,7 @@ apiRouter.get('/dashboard', requireRoles(...roles), async (_req, res) => {
   }
 });
 
-apiRouter.get('/reviews', requireRoles(...roles), async (req, res) => {
+apiRouter.get('/reviews', requirePerm('page_reviews'), async (req, res) => {
   try {
     const dataset = await readReviewsFromAppsScript();
     const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 200).toLocaleLowerCase() : '';
@@ -640,7 +653,7 @@ apiRouter.get('/reviews', requireRoles(...roles), async (req, res) => {
   }
 });
 
-apiRouter.get('/reviews/:ticketNumber', requireRoles(...roles), async (req, res) => {
+apiRouter.get('/reviews/:ticketNumber', requirePerm('page_review_detail', 'page_calls'), async (req, res) => {
   try {
     const dataset = await readReviewsFromAppsScript();
     const resolution = resolveUniqueTicket(dataset.allRecords, req.params.ticketNumber);
@@ -707,7 +720,7 @@ async function callContextFor(userId: string, ticketNumber: string) {
   }
 }
 
-apiRouter.post('/reviews/:ticketNumber/updates', requireRoles('system_admin', 'review_agent', 'quality_manager'), async (req, res) => {
+apiRouter.post('/reviews/:ticketNumber/updates', requirePerm('act_update_review'), async (req, res) => {
   const parsed = followupUpdateSchema.safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_followup_update', 'بيانات التحديث أو القيم السابقة غير مكتملة.');
   const ticketNumber = String(req.params.ticketNumber || '').trim();
@@ -990,7 +1003,7 @@ apiRouter.post('/reviews/:ticketNumber/updates', requireRoles('system_admin', 'r
     return sendError(res, 503, 'followup_write_unavailable', 'تعذر إكمال تحديث المتابعة أو تسجيله؛ لم نعتبره ناجحاً.');
   }
 });
-apiRouter.post('/reviews/:ticketNumber/cells', requireRoles('system_admin', 'review_agent', 'quality_manager'), async (req, res) => {
+apiRouter.post('/reviews/:ticketNumber/cells', requirePerm('act_update_review'), async (req, res) => {
   const parsed = generalCellUpdateSchema.safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_cell_update', 'بيانات الخلايا أو القيم السابقة غير مكتملة.');
   const ticketNumber = String(req.params.ticketNumber || '').trim();
@@ -1148,8 +1161,8 @@ apiRouter.post('/reviews/:ticketNumber/cells', requireRoles('system_admin', 'rev
     return sendError(res, 503, 'cell_write_unavailable', 'تعذر إكمال تحديث الخلايا أو تسجيله؛ لم نعتبره ناجحاً.');
   }
 });
-apiRouter.post('/reviews/:ticketNumber/calls', requireRoles('system_admin', 'review_agent', 'quality_manager'), (_req, res) => sendError(res, 503, 'calls_write_disabled', 'تسجيل الاتصالات غير متاح حتى تهيئة قاعدة التشغيل وموافقة منفصلة؛ لم يتم حفظ أي شيء.'));
-apiRouter.get('/reports', requireRoles(...roles), async (_req, res) => {
+apiRouter.post('/reviews/:ticketNumber/calls', requirePerm('act_log_calls'), (_req, res) => sendError(res, 503, 'calls_write_disabled', 'تسجيل الاتصالات غير متاح حتى تهيئة قاعدة التشغيل وموافقة منفصلة؛ لم يتم حفظ أي شيء.'));
+apiRouter.get('/reports', requirePerm('page_reports'), async (_req, res) => {
   try {
     const dataset = await readReviewsFromAppsScript();
     const countBy = (select: (review: Review) => string | null) => {
@@ -1180,9 +1193,9 @@ apiRouter.get('/reports', requireRoles(...roles), async (_req, res) => {
     return sendSheetReadError(res, error);
   }
 });
-apiRouter.get('/call-script', requireRoles(...roles), (_req, res) => res.json(CALL_SCRIPT));
+apiRouter.get('/call-script', requirePerm('widget_call_script'), (_req, res) => res.json(CALL_SCRIPT));
 
-apiRouter.get('/sync/status', requireRoles('system_admin', 'company_manager', 'quality_manager'), (_req, res) => res.json({
+apiRouter.get('/sync/status', requirePerm('page_settings'), (_req, res) => res.json({
   sync: {
     status: appConfiguration.sheetsReadConfigured ? 'idle' : 'not_configured',
     last_attempt_at: null, last_success_at: null, rows_seen: 0, rows_accepted: 0, rows_rejected: 0, error_code: null,
@@ -1190,7 +1203,7 @@ apiRouter.get('/sync/status', requireRoles('system_admin', 'company_manager', 'q
   writeEnabled: false,
 }));
 
-apiRouter.post('/sync', requireRoles('system_admin'), async (_req, res) => {
+apiRouter.post('/sync', requirePerm('act_sync'), async (_req, res) => {
   try {
     const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
     return res.json({
@@ -1235,7 +1248,7 @@ async function userNames(ids: Array<string | null | undefined>): Promise<Map<str
   return names;
 }
 
-apiRouter.get('/alerts', requireRoles(...roles), async (req, res) => {
+apiRouter.get('/alerts', requirePerm('page_alerts'), async (req, res) => {
   try {
     const auth = authOf(req);
     const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
@@ -1253,7 +1266,7 @@ apiRouter.get('/alerts', requireRoles(...roles), async (req, res) => {
   }
 });
 
-apiRouter.get('/alerts/unread', requireRoles(...roles), async (req, res) => {
+apiRouter.get('/alerts/unread', requirePerm('page_alerts'), async (req, res) => {
   try {
     const auth = authOf(req);
     const { count, error } = await getAdminClient().from('notifications')
@@ -1266,7 +1279,7 @@ apiRouter.get('/alerts/unread', requireRoles(...roles), async (req, res) => {
   }
 });
 
-apiRouter.post('/alerts/read-all', requireRoles(...roles), async (req, res) => {
+apiRouter.post('/alerts/read-all', requirePerm('page_alerts'), async (req, res) => {
   try {
     const auth = authOf(req);
     const { data, error } = await getAdminClient().from('notifications').update({ read_at: new Date().toISOString() })
@@ -1278,7 +1291,7 @@ apiRouter.post('/alerts/read-all', requireRoles(...roles), async (req, res) => {
   }
 });
 
-apiRouter.patch('/alerts/:id/read', requireRoles(...roles), async (req, res) => {
+apiRouter.patch('/alerts/:id/read', requirePerm('page_alerts'), async (req, res) => {
   try {
     const auth = authOf(req);
     const admin = getAdminClient();
@@ -1298,7 +1311,7 @@ apiRouter.patch('/alerts/:id/read', requireRoles(...roles), async (req, res) => 
   }
 });
 
-apiRouter.post('/alerts/delete-read', requireRoles(...roles), async (req, res) => {
+apiRouter.post('/alerts/delete-read', requirePerm('act_alerts_delete'), async (req, res) => {
   try {
     const auth = authOf(req);
     const admin = getAdminClient();
@@ -1320,7 +1333,7 @@ apiRouter.post('/alerts/delete-read', requireRoles(...roles), async (req, res) =
   }
 });
 
-apiRouter.delete('/alerts/:id', requireRoles(...roles), async (req, res) => {
+apiRouter.delete('/alerts/:id', requirePerm('act_alerts_delete'), async (req, res) => {
   try {
     const auth = authOf(req);
     const admin = getAdminClient();
@@ -1340,7 +1353,7 @@ apiRouter.delete('/alerts/:id', requireRoles(...roles), async (req, res) => {
   }
 });
 
-apiRouter.post('/alerts/send', requireRoles('system_admin', 'company_manager', 'quality_manager'), async (req, res) => {
+apiRouter.post('/alerts/send', requirePerm('act_alerts_send'), async (req, res) => {
   const parsed = sendAlertSchema.safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_alert', 'اكتب عنواناً ونصاً صالحين للرسالة (حتى 120 و1000 حرف).');
   const auth = authOf(req);
@@ -1381,7 +1394,7 @@ apiRouter.post('/alerts/send', requireRoles('system_admin', 'company_manager', '
   }
 });
 
-apiRouter.get('/users/directory', requireRoles('system_admin', 'company_manager', 'quality_manager'), async (_req, res) => {
+apiRouter.get('/users/directory', requirePerm('act_directory'), async (_req, res) => {
   try {
     const { data, error } = await getAdminClient().from('app_users')
       .select('user_id,full_name,role,is_active').order('full_name').limit(500);
@@ -1403,7 +1416,7 @@ const callAttemptSchema = z.object({
 }).strict();
 
 
-apiRouter.post('/reviews/:ticketNumber/calls', requireRoles('system_admin', 'quality_manager', 'review_agent'), async (req, res) => {
+apiRouter.post('/reviews/:ticketNumber/calls', requirePerm('act_log_calls'), async (req, res) => {
   const parsed = callAttemptSchema.safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_call_attempt', 'بيانات المحاولة غير مكتملة.');
   const ticketNumber = String(req.params.ticketNumber || '').trim();
@@ -1509,7 +1522,7 @@ apiRouter.post('/reviews/:ticketNumber/calls', requireRoles('system_admin', 'qua
   }
 });
 
-apiRouter.get('/calls/queue', requireRoles(...roles), async (req, res) => {
+apiRouter.get('/calls/queue', requirePerm('page_calls'), async (req, res) => {
   try {
     const auth = authOf(req);
     const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
@@ -1584,7 +1597,7 @@ apiRouter.get('/calls/queue', requireRoles(...roles), async (req, res) => {
   }
 });
 
-apiRouter.get('/calls', requireRoles('system_admin', 'company_manager', 'quality_manager', 'review_agent'), async (req, res) => {
+apiRouter.get('/calls', requirePerm('page_calls'), async (req, res) => {
   try {
     const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
     const ticket = typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
@@ -1605,7 +1618,7 @@ apiRouter.get('/calls', requireRoles('system_admin', 'company_manager', 'quality
   }
 });
 
-apiRouter.post('/reviews/:ticketNumber/assign', requireRoles('system_admin', 'company_manager', 'quality_manager', 'review_agent'), async (req, res) => {
+apiRouter.post('/reviews/:ticketNumber/assign', requirePerm('act_assign'), async (req, res) => {
   const parsed = z.object({ userId: z.string().uuid().nullable() }).strict().safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_assignment', 'بيانات الإسناد غير صالحة.');
   const ticketNumber = String(req.params.ticketNumber || '').trim();
@@ -1663,7 +1676,7 @@ function suggestPriority(review: { stars: number | null; badReviews30Days: numbe
   return null;
 }
 
-apiRouter.get('/reviews/:ticketNumber/notes', requireRoles(...roles), async (req, res) => {
+apiRouter.get('/reviews/:ticketNumber/notes', requirePerm('page_review_detail'), async (req, res) => {
   try {
     const ticketNumber = String(req.params.ticketNumber || '').trim();
     if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
@@ -1678,7 +1691,7 @@ apiRouter.get('/reviews/:ticketNumber/notes', requireRoles(...roles), async (req
   }
 });
 
-apiRouter.post('/reviews/:ticketNumber/notes', requireRoles(...roles), async (req, res) => {
+apiRouter.post('/reviews/:ticketNumber/notes', requirePerm('act_notes_add'), async (req, res) => {
   const parsed = z.object({ body: z.string().trim().min(1).max(2000) }).strict().safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_note', 'اكتب ملاحظة بين 1 و2000 حرف.');
   const ticketNumber = String(req.params.ticketNumber || '').trim();
@@ -1718,7 +1731,7 @@ apiRouter.post('/reviews/:ticketNumber/notes', requireRoles(...roles), async (re
   }
 });
 
-apiRouter.delete('/notes/:id', requireRoles('system_admin', 'company_manager', 'quality_manager'), async (req, res) => {
+apiRouter.delete('/notes/:id', requirePerm('act_notes_delete'), async (req, res) => {
   try {
     const auth = authOf(req);
     const admin = getAdminClient();
@@ -1734,7 +1747,7 @@ apiRouter.delete('/notes/:id', requireRoles('system_admin', 'company_manager', '
   }
 });
 
-apiRouter.post('/reviews/:ticketNumber/priority', requireRoles(...roles), async (req, res) => {
+apiRouter.post('/reviews/:ticketNumber/priority', requirePerm('act_priority'), async (req, res) => {
   const parsed = z.object({ priority: z.enum(PRIORITIES).nullable() }).strict().safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_priority', 'الأولوية غير صالحة.');
   if (authOf(req).profile.role === 'viewer') return sendError(res, 403, 'forbidden', 'حساب المشاهد لا يعدّل الأولوية.');
@@ -1773,7 +1786,7 @@ apiRouter.post('/reviews/:ticketNumber/priority', requireRoles(...roles), async 
 
 const loginAlertSchema = z.object({ deviceHint: z.string().max(200).optional() }).strict();
 
-apiRouter.post('/auth/login-alert', requireRoles(...roles), async (req, res) => {
+apiRouter.post('/auth/login-alert', requirePerm('page_dashboard'), async (req, res) => {
   if (!loginAlertSchema.safeParse(req.body ?? {}).success) return sendError(res, 400, 'invalid_login_alert', 'بيانات غير صالحة.');
   const auth = authOf(req);
   try {
@@ -1808,7 +1821,7 @@ apiRouter.post('/auth/login-alert', requireRoles(...roles), async (req, res) => 
   }
 });
 
-apiRouter.post('/auth/signout-all', requireRoles(...roles), async (req, res) => {
+apiRouter.post('/auth/signout-all', requirePerm('page_dashboard'), async (req, res) => {
   const parsed = z.object({ userId: z.string().uuid().optional() }).strict().safeParse(req.body ?? {});
   if (!parsed.success) return sendError(res, 400, 'invalid_request', 'بيانات غير صالحة.');
   const auth = authOf(req);
@@ -1834,7 +1847,7 @@ apiRouter.post('/auth/signout-all', requireRoles(...roles), async (req, res) => 
   }
 });
 
-apiRouter.get('/performance', requireRoles('system_admin', 'company_manager', 'quality_manager', 'review_agent'), async (req, res) => {
+apiRouter.get('/performance', requirePerm('page_performance'), async (req, res) => {
   try {
     const auth = authOf(req);
     const dataset = await readReviewsFromAppsScript();
@@ -1914,7 +1927,7 @@ apiRouter.get('/performance', requireRoles('system_admin', 'company_manager', 'q
 /* ---------------------------------------------------------------- *
  * Activity feed, notification prefs, quality report, archive, telegram
  * ---------------------------------------------------------------- */
-apiRouter.get('/reviews/:ticketNumber/activity', requireRoles(...roles), async (req, res) => {
+apiRouter.get('/reviews/:ticketNumber/activity', requirePerm('widget_activity_log'), async (req, res) => {
   try {
     const ticketNumber = String(req.params.ticketNumber || '').trim();
     if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
@@ -1934,7 +1947,7 @@ apiRouter.get('/reviews/:ticketNumber/activity', requireRoles(...roles), async (
   }
 });
 
-apiRouter.get('/me/notification-prefs', requireRoles(...roles), async (req, res) => {
+apiRouter.get('/me/notification-prefs', requirePerm('page_preferences'), async (req, res) => {
   try {
     const auth = authOf(req);
     const { data } = await getAdminClient().from('user_notification_prefs').select('muted_types,telegram_enabled').eq('user_id', auth.userId).maybeSingle();
@@ -1950,7 +1963,7 @@ apiRouter.get('/me/notification-prefs', requireRoles(...roles), async (req, res)
 });
 
 const prefsSchema = z.object({ mutedTypes: z.array(z.string().min(1).max(60)).max(40), telegramEnabled: z.boolean() }).strict();
-apiRouter.put('/me/notification-prefs', requireRoles(...roles), async (req, res) => {
+apiRouter.put('/me/notification-prefs', requirePerm('page_preferences'), async (req, res) => {
   const parsed = prefsSchema.safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_prefs', 'التفضيلات غير صالحة.');
   try {
@@ -1965,7 +1978,7 @@ apiRouter.put('/me/notification-prefs', requireRoles(...roles), async (req, res)
   }
 });
 
-apiRouter.get('/quality', requireRoles('system_admin', 'company_manager', 'quality_manager', 'review_agent'), async (_req, res) => {
+apiRouter.get('/quality', requirePerm('act_view_quality'), async (_req, res) => {
   try {
     const dataset = await readReviewsFromAppsScript();
     const attempts = await readAllRows('call_attempts', 'ticket_number,attempt_number,attempted_at,outcome');
@@ -2011,7 +2024,7 @@ apiRouter.get('/quality', requireRoles('system_admin', 'company_manager', 'quali
   }
 });
 
-apiRouter.post('/me/test-telegram', requireRoles(...roles), async (req, res) => {
+apiRouter.post('/me/test-telegram', requirePerm('page_preferences'), async (req, res) => {
   const auth = authOf(req);
   if (!(process.env.TELEGRAM_BOT_TOKEN || '').trim()) return sendError(res, 400, 'telegram_not_configured', 'تيليجرام غير مهيأ على الخادم بعد. أضف رمز البوت أولاً.');
   if (!auth.profile.telegramChatId) return sendError(res, 400, 'telegram_not_linked', 'لم يرتبط حسابك بتيليجرام بعد. اطلب من مدير النظام إضافة معرّف الدردشة.');
@@ -2212,7 +2225,7 @@ export async function runNotificationSweep(): Promise<void> {
   }
 }
 
-apiRouter.get('/audit', requireRoles('system_admin'), async (req, res) => {
+apiRouter.get('/audit', requirePerm('page_audit'), async (req, res) => {
   try {
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
     const admin = getAdminClient();
@@ -2254,7 +2267,7 @@ apiRouter.get('/audit', requireRoles('system_admin'), async (req, res) => {
   }
 });
 
-apiRouter.get('/users', requireRoles('system_admin'), async (_req, res) => {
+apiRouter.get('/users', requirePerm('act_manage_users'), async (_req, res) => {
   try {
     const { data, error } = await getAdminClient().from('app_users')
       .select('user_id,full_name,email,role,is_active,must_change_password,created_at,updated_at,telegram_chat_id')
@@ -2270,7 +2283,7 @@ apiRouter.get('/users', requireRoles('system_admin'), async (_req, res) => {
   }
 });
 
-apiRouter.get('/users/:id/column-permissions', requireRoles('system_admin'), async (req, res) => {
+apiRouter.get('/users/:id/column-permissions', requirePerm('act_manage_users'), async (req, res) => {
   const targetId = z.string().uuid().safeParse(req.params.id);
   if (!targetId.success) return sendError(res, 400, 'invalid_user_id', 'معرّف الحساب غير صالح.');
   try {
@@ -2297,7 +2310,7 @@ apiRouter.get('/users/:id/column-permissions', requireRoles('system_admin'), asy
   }
 });
 
-apiRouter.put('/users/:id/column-permissions', requireRoles('system_admin'), async (req, res) => {
+apiRouter.put('/users/:id/column-permissions', requirePerm('act_manage_users'), async (req, res) => {
   const parsed = columnPermissionChangeSchema.safeParse(req.body);
   if (!parsed.success || !WRITABLE_SHEET_COLUMNS.some((column) => column === parsed.data?.column)) {
     return sendError(res, 400, 'invalid_column_permission', 'العمود المطلوب خارج نطاق الأعمدة الآمنة.');
@@ -2335,7 +2348,7 @@ apiRouter.put('/users/:id/column-permissions', requireRoles('system_admin'), asy
   }
 });
 
-apiRouter.post('/users', requireRoles('system_admin'), async (req, res) => {
+apiRouter.post('/users', requirePerm('act_manage_users'), async (req, res) => {
   const parsed = createUserSchema.safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_user', 'أدخل اسماً وبريداً وكلمة مرور من 12 حرفاً على الأقل ودوراً صالحاً.');
   const auth = authOf(req);
@@ -2374,46 +2387,225 @@ apiRouter.post('/users', requireRoles('system_admin'), async (req, res) => {
   }
 });
 
-apiRouter.patch('/users/:id', requireRoles('system_admin'), async (req, res) => {
+apiRouter.patch('/users/:id', requirePerm('act_manage_users'), async (req, res) => {
   invalidateAuthUser(req.params.id);
   const parsed = updateUserSchema.safeParse(req.body);
-  if (!parsed.success) return sendError(res, 400, 'invalid_user_update', 'التغيير المطلوب غير صالح.');
+  if (!parsed.success) return sendError(res, 400, 'invalid_user_update', 'التغيير المطلوب غير صالح. الاسم مطلوب والبريد صحيح وكلمة المرور من 12 حرفاً على الأقل.');
   const actor = authOf(req);
-  if (actor.userId === req.params.id) return sendError(res, 409, 'self_change_blocked', 'لا يمكنك تغيير دورك أو تعطيل حسابك من هذه الشاشة.');
+  const isSelf = actor.userId === req.params.id;
+  if (isSelf && (parsed.data.role !== undefined || parsed.data.isActive === false)) {
+    return sendError(res, 409, 'self_change_blocked', 'لا يمكنك تغيير دورك أو تعطيل حسابك من هذه الشاشة.');
+  }
   try {
     const admin = getAdminClient();
     const { data: previous, error: readError } = await admin.from('app_users')
-      .select('user_id,full_name,role,is_active,must_change_password')
+      .select('user_id,full_name,email,role,is_active,must_change_password')
       .eq('user_id', req.params.id).maybeSingle();
     if (readError || !previous) return sendError(res, 404, 'user_not_found', 'الحساب غير موجود.');
-    if (previous.role === 'system_admin') return sendError(res, 403, 'admin_role_protected', 'لا يمكن تغيير حساب مدير النظام الأول من هذه الشاشة.');
+    const protectedAdmin = previous.role === 'system_admin';
+    if (protectedAdmin && parsed.data.role !== undefined) return sendError(res, 403, 'admin_role_protected', 'لا يمكن تغيير دور حساب مدير النظام من هذه الشاشة.');
+    if (protectedAdmin && parsed.data.isActive === false) return sendError(res, 403, 'admin_role_protected', 'لا يمكن تعطيل حساب مدير النظام الأول من هذه الشاشة.');
+    if (protectedAdmin && !isSelf && (parsed.data.email || parsed.data.password)) {
+      return sendError(res, 403, 'admin_credentials_protected', 'بريد وكلمة مرور مدير النظام تُدار من حسابه فقط.');
+    }
+
+    const nextEmail = parsed.data.email ? parsed.data.email.toLowerCase() : null;
+    if (nextEmail && nextEmail !== previous.email) {
+      const { error: emailError } = await admin.auth.admin.updateUserById(req.params.id, { email: nextEmail, email_confirm: true });
+      if (emailError) return sendError(res, 400, 'user_email_failed', 'تعذر تغيير البريد؛ قد يكون مستخدماً في حساب آخر.');
+    }
+    const resettingPassword = Boolean(parsed.data.password);
+    if (resettingPassword) {
+      const { error: passwordError } = await admin.auth.admin.updateUserById(req.params.id, { password: parsed.data.password });
+      if (passwordError) return sendError(res, 400, 'user_password_failed', 'تعذر تعيين كلمة المرور الجديدة.');
+    }
+
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (parsed.data.role !== undefined) patch.role = parsed.data.role;
     if (parsed.data.isActive !== undefined) patch.is_active = parsed.data.isActive;
     if (parsed.data.telegramChatId !== undefined) patch.telegram_chat_id = parsed.data.telegramChatId;
+    if (parsed.data.fullName !== undefined) patch.full_name = parsed.data.fullName;
+    if (nextEmail) patch.email = nextEmail;
+    if (parsed.data.mustChangePassword !== undefined) patch.must_change_password = parsed.data.mustChangePassword;
+    else if (resettingPassword) patch.must_change_password = true;
     const { error } = await admin.from('app_users').update(patch).eq('user_id', req.params.id);
     if (error) return sendError(res, 503, 'user_update_failed', 'تعذر حفظ التغيير.');
+    if (resettingPassword || parsed.data.isActive === false || nextEmail !== previous.email) {
+      await admin.auth.admin.signOut(req.params.id, 'global').catch(() => undefined);
+    }
     const changedColumns: string[] = [];
     const oldValues: Record<string, unknown> = {};
     const newValues: Record<string, unknown> = {};
-    if (parsed.data.role !== undefined && parsed.data.role !== previous.role) {
-      changedColumns.push('role'); oldValues.role = previous.role; newValues.role = parsed.data.role;
-    }
-    if (parsed.data.isActive !== undefined && parsed.data.isActive !== previous.is_active) {
-      changedColumns.push('is_active'); oldValues.is_active = previous.is_active; newValues.is_active = parsed.data.isActive;
-    }
-    if (changedColumns.length) await addAudit({
-      actorUserId: actor.userId,
-      eventType: parsed.data.isActive === false ? 'user_disabled' : parsed.data.role ? 'user_role_changed' : 'other',
-      subjectType: 'user', subjectUserId: req.params.id, changedColumns, oldValues, newValues,
+    const diff = (column: string, before: unknown, after: unknown) => {
+      if (after !== undefined && after !== before) { changedColumns.push(column); oldValues[column] = before; newValues[column] = after; }
+    };
+    diff('role', previous.role, parsed.data.role);
+    diff('is_active', previous.is_active, parsed.data.isActive);
+    diff('full_name', previous.full_name, parsed.data.fullName);
+    diff('email', previous.email, nextEmail || undefined);
+    if (resettingPassword) { changedColumns.push('password_reset'); oldValues.password_reset = false; newValues.password_reset = true; }
+    if (patch.must_change_password !== undefined) diff('must_change_password', previous.must_change_password, patch.must_change_password);
+    const audit = (eventType: string, columns: string[]) => addAudit({
+      actorUserId: actor.userId, eventType, subjectType: 'user', subjectUserId: req.params.id,
+      changedColumns: columns, oldValues: Object.fromEntries(columns.filter((c) => c in oldValues).map((c) => [c, oldValues[c]])),
+      newValues: Object.fromEntries(columns.filter((c) => c in newValues).map((c) => [c, newValues[c]])),
     });
+    const groups: Array<[string, string[]]> = [];
+    const base = changedColumns.filter((c) => !['password_reset', 'email'].includes(c));
+    if (base.length) {
+      const type = parsed.data.isActive === false ? 'user_disabled' : parsed.data.role && changedColumns.includes('role') ? 'user_role_changed' : 'user_updated';
+      groups.push([type, base]);
+    }
+    if (changedColumns.includes('email')) groups.push(['user_email_changed', ['email']]);
+    if (changedColumns.includes('password_reset')) groups.push(['user_password_reset', ['password_reset']]);
+    for (const [type, columns] of groups) await audit(type, columns);
+    if (parsed.data.role !== undefined || parsed.data.isActive !== undefined) bumpAccessVersion();
+    invalidateAuthUser(req.params.id);
     return res.json({ ok: true, message: 'تم تحديث الحساب.' });
   } catch {
     return sendError(res, 503, 'user_update_failed', 'تعذر تحديث الحساب حالياً.');
   }
 });
 
-apiRouter.get('/settings', requireRoles('system_admin'), async (_req, res) => {
+const groupSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  description: z.string().trim().max(300).optional(),
+  permissions: z.array(z.string().max(60)).max(80),
+  isActive: z.boolean().optional(),
+});
+
+apiRouter.get('/access/overview', requirePerm('act_manage_permissions'), async (_req, res) => {
+  try {
+    const admin = getAdminClient();
+    const [groups, links, overrides, flags] = await Promise.all([
+      admin.from('permission_groups').select('group_id,name,description,permissions,is_active,created_at').order('created_at', { ascending: true }).limit(200),
+      admin.from('user_permission_groups').select('user_id,group_id').limit(5000),
+      admin.from('user_permission_overrides').select('user_id,permission,granted').limit(5000),
+      admin.from('feature_flags').select('feature_key,is_enabled').limit(500),
+    ]);
+    if (groups.error || links.error || overrides.error || flags.error) return sendError(res, 503, 'access_unavailable', 'تعذر تحميل إعدادات الصلاحيات.');
+    const members = new Map<string, string[]>();
+    for (const link of links.data || []) members.set(link.user_id, [...(members.get(link.user_id) || []), link.group_id]);
+    const overrideMap: Record<string, Record<string, boolean>> = {};
+    for (const row of overrides.data || []) { overrideMap[row.user_id] ||= {}; overrideMap[row.user_id][row.permission] = row.granted; }
+    const disabled = new Set((flags.data || []).filter((row) => !row.is_enabled).map((row) => row.feature_key));
+    return res.json({
+      catalog: PERMISSIONS,
+      groups: (groups.data || []).map((row) => ({
+        groupId: row.group_id, name: row.name, description: row.description, permissions: row.permissions || [], isActive: row.is_active,
+        memberCount: (links.data || []).filter((link) => link.group_id === row.group_id).length,
+      })),
+      memberships: members,
+      overrides: overrideMap,
+      disabledFeatures: [...disabled],
+      accessVersion: currentAccessVersion(),
+    });
+  } catch {
+    return sendError(res, 503, 'access_unavailable', 'تعذر تحميل إعدادات الصلاحيات.');
+  }
+});
+
+apiRouter.post('/groups', requirePerm('act_manage_permissions'), async (req, res) => {
+  const parsed = groupSchema.safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_group', 'اسم المجموعة (حرفان على الأقل) وصلاحياتها مطلوبة.');
+  const permissions = assertKnownPermissions(parsed.data.permissions);
+  try {
+    const { data, error } = await getAdminClient().from('permission_groups').insert({
+      name: parsed.data.name, description: parsed.data.description || null, permissions, is_active: parsed.data.isActive ?? true,
+    }).select('group_id').single();
+    if (error) return sendError(res, error.code === '23505' ? 409 : 503, 'group_create_failed', error.code === '23505' ? 'يوجد مجموعة بنفس الاسم.' : 'تعذر إنشاء المجموعة.');
+    await addAudit({ actorUserId: authOf(req).userId, eventType: 'permission_group_created', subjectType: 'system', newValues: { features: { group: parsed.data.name } } });
+    bumpAccessVersion(); invalidateAllAuth();
+    return res.status(201).json({ ok: true, groupId: data.group_id, message: 'تم إنشاء المجموعة.' });
+  } catch { return sendError(res, 503, 'group_create_failed', 'تعذر إنشاء المجموعة.'); }
+});
+
+apiRouter.patch('/groups/:id', requirePerm('act_manage_permissions'), async (req, res) => {
+  const parsed = groupSchema.partial().safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_group', 'بيانات المجموعة غير صالحة.');
+  const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (parsed.data.name !== undefined) patch.name = parsed.data.name;
+  if (parsed.data.description !== undefined) patch.description = parsed.data.description || null;
+  if (parsed.data.permissions !== undefined) patch.permissions = assertKnownPermissions(parsed.data.permissions);
+  if (parsed.data.isActive !== undefined) patch.is_active = parsed.data.isActive;
+  try {
+    const { data, error } = await getAdminClient().from('permission_groups').update(patch).eq('group_id', req.params.id).select('group_id,name,is_active').maybeSingle();
+    if (error || !data) return sendError(res, error?.code === '23505' ? 409 : 404, 'group_update_failed', error?.code === '23505' ? 'يوجد مجموعة بنفس الاسم.' : 'المجموعة غير موجودة.');
+    await addAudit({ actorUserId: authOf(req).userId, eventType: 'permission_group_updated', subjectType: 'system', newValues: { features: { group: data.name, enabled: data.is_active } } });
+    bumpAccessVersion(); invalidateAllAuth();
+    return res.json({ ok: true, message: parsed.data.isActive === false ? 'تم تعطيل المجموعة لكل أعضائها فوراً.' : parsed.data.isActive === true ? 'تم تفعيل المجموعة لأعضائها فوراً.' : 'تم حفظ المجموعة وتطبيقها على أعضائها فوراً.' });
+  } catch { return sendError(res, 503, 'group_update_failed', 'تعذر حفظ المجموعة.'); }
+});
+
+apiRouter.delete('/groups/:id', requirePerm('act_manage_permissions'), async (req, res) => {
+  try {
+    const { data, error } = await getAdminClient().from('permission_groups').delete().eq('group_id', req.params.id).select('name').maybeSingle();
+    if (error || !data) return sendError(res, 404, 'group_not_found', 'المجموعة غير موجودة.');
+    await addAudit({ actorUserId: authOf(req).userId, eventType: 'permission_group_deleted', subjectType: 'system', newValues: { features: { group: data.name } } });
+    bumpAccessVersion(); invalidateAllAuth();
+    return res.json({ ok: true, message: 'تم حذف المجموعة وسحب صلاحياتها من أعضائها فوراً.' });
+  } catch { return sendError(res, 503, 'group_delete_failed', 'تعذر حذف المجموعة.'); }
+});
+
+const userAccessSchema = z.object({
+  groupIds: z.array(z.string().uuid()).max(50),
+  overrides: z.record(z.string().max(60), z.union([z.boolean(), z.null()])),
+});
+
+apiRouter.put('/users/:id/access', requirePerm('act_manage_permissions'), async (req, res) => {
+  const parsed = userAccessSchema.safeParse(req.body);
+  const targetId = z.string().uuid().safeParse(req.params.id);
+  if (!parsed.success || !targetId.success) return sendError(res, 400, 'invalid_user_access', 'بيانات صلاحيات الحساب غير صالحة.');
+  try {
+    const admin = getAdminClient();
+    const { data: target, error: targetError } = await admin.from('app_users').select('user_id,role').eq('user_id', targetId.data).maybeSingle();
+    if (targetError || !target) return sendError(res, 404, 'user_not_found', 'الحساب غير موجود.');
+    if (target.role === 'system_admin') return sendError(res, 403, 'admin_permissions_implicit', 'مدير النظام يملك كل الصلاحيات تلقائياً.');
+    const groupIds = [...new Set(parsed.data.groupIds)];
+    if (groupIds.length) {
+      const { data: existing, error: groupsError } = await admin.from('permission_groups').select('group_id').in('group_id', groupIds).limit(50);
+      if (groupsError || (existing || []).length !== groupIds.length) return sendError(res, 400, 'invalid_group', 'إحدى المجموعات المحددة غير موجودة.');
+    }
+    const { error: clearError } = await admin.from('user_permission_groups').delete().eq('user_id', targetId.data);
+    if (clearError) return sendError(res, 503, 'user_access_failed', 'تعذر حفظ المجموعات.');
+    if (groupIds.length) {
+      const { error } = await admin.from('user_permission_groups').insert(groupIds.map((groupId) => ({ user_id: targetId.data, group_id: groupId })));
+      if (error) return sendError(res, 503, 'user_access_failed', 'تعذر حفظ المجموعات.');
+    }
+    const { error: overrideClearError } = await admin.from('user_permission_overrides').delete().eq('user_id', targetId.data);
+    if (overrideClearError) return sendError(res, 503, 'user_access_failed', 'تعذر حفظ الاستثناءات.');
+    const overrideRows = Object.entries(parsed.data.overrides)
+      .filter(([key, value]) => PERMISSIONS.some((item) => item.key === key) && value !== null)
+      .map(([permission, granted]) => ({ user_id: targetId.data, permission, granted: Boolean(granted) }));
+    if (overrideRows.length) {
+      const { error } = await admin.from('user_permission_overrides').insert(overrideRows);
+      if (error) return sendError(res, 503, 'user_access_failed', 'تعذر حفظ الاستثناءات.');
+    }
+    await addAudit({
+      actorUserId: authOf(req).userId, eventType: 'user_permissions_changed', subjectType: 'user', subjectUserId: targetId.data,
+      changedColumns: ['permission_groups', 'permissions'],
+      newValues: { permission_groups: groupIds.length, permissions: overrideRows.length },
+    });
+    bumpAccessVersion(); invalidateAuthUser(targetId.data);
+    return res.json({ ok: true, message: 'تم حفظ صلاحيات الحساب وتطبيقها فوراً.' });
+  } catch { return sendError(res, 503, 'user_access_failed', 'تعذر حفظ صلاحيات الحساب.'); }
+});
+
+apiRouter.put('/features/:key', requirePerm('act_manage_permissions'), async (req, res) => {
+  const def = PERMISSIONS.find((item) => item.key === req.params.key);
+  const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
+  if (!def || !parsed.success) return sendError(res, 400, 'invalid_feature', 'المكون المطلوب غير موجود.');
+  if (def.locked && parsed.data.enabled === false) return sendError(res, 409, 'feature_locked', 'هذه الصفحة أساسية ولا يمكن تعطيلها.');
+  try {
+    const { error } = await getAdminClient().from('feature_flags').upsert({ feature_key: def.key, is_enabled: parsed.data.enabled, updated_at: new Date().toISOString(), updated_by: authOf(req).userId });
+    if (error) return sendError(res, 503, 'feature_save_failed', 'تعذر حفظ حالة المكون.');
+    await addAudit({ actorUserId: authOf(req).userId, eventType: 'feature_toggled', subjectType: 'system', changedColumns: ['features'], newValues: { features: { [def.key]: parsed.data.enabled } } });
+    bumpAccessVersion(); invalidateAllAuth();
+    return res.json({ ok: true, message: parsed.data.enabled ? `تم تفعيل «${def.label}» للجميع.` : `تم تعطيل «${def.label}» للجميع فوراً (مدير النظام يبقى قادراً على إعادته).` });
+  } catch { return sendError(res, 503, 'feature_save_failed', 'تعذر حفظ حالة المكون.'); }
+});
+
+apiRouter.get('/settings', requirePerm('page_settings'), async (_req, res) => {
   try {
     const { data, error } = await getAdminClient().from('app_settings')
       .select('setting_key,setting_value,updated_at')
@@ -2432,7 +2624,7 @@ apiRouter.get('/settings', requireRoles('system_admin'), async (_req, res) => {
   }
 });
 
-apiRouter.patch('/settings/sheets-write', requireRoles('system_admin'), async (req, res) => {
+apiRouter.patch('/settings/sheets-write', requirePerm('page_settings'), async (req, res) => {
   const parsed = settingToggleSchema.safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_setting', 'قيمة تفعيل الكتابة غير صالحة.');
   const actor = authOf(req);

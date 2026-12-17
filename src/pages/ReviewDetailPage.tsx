@@ -8,6 +8,7 @@ import { SHEET_LISTS } from '../data/sheetLists';
 import type { CallAttempt, Review } from '../types';
 import { CALL_OUTCOME_LABELS, logCallAttempt, type CallOutcome } from '../lib/calls';
 import { QuickCall, CopyTicketButton } from '../components/QuickTools';
+import { useCan } from '../lib/access';
 import { PrioritySelect } from '../components/PrioritySelect';
 import { GENERAL_CELL_COLUMNS, SHEET_COLUMN_LABELS, type GeneralCellColumn } from '../domain/sheet-permissions';
 
@@ -131,6 +132,9 @@ function normalizeGeneralCellInput(
 export function ReviewDetailPage() {
   const { ticketNumber = '' } = useParams();
   const { session, profile, config } = useAuth();
+  const canActivity = useCan('widget_activity_log');
+  const canNotes = useCan('widget_notes');
+  const canScript = useCan('widget_call_script');
   const [detail, setDetail] = useState<ReviewDetailResponse | null>(null);
   const [script, setScript] = useState<ScriptResponse | null>(null);
   const [form, setForm] = useState<FollowupForm>(baseForm);
@@ -466,9 +470,9 @@ export function ReviewDetailPage() {
             </form>
           </Panel>
 
-          <ActivityPanel ticketNumber={review.ticketNumber} token={session?.access_token} />
+          {canActivity && <ActivityPanel ticketNumber={review.ticketNumber} token={session?.access_token} /> }
 
-          <NotesPanel ticketNumber={review.ticketNumber} token={session?.access_token} canDeleteAll={['system_admin', 'quality_manager'].includes(profile?.role || '')} onAdded={() => setSuccess('تمت إضافة الملاحظة الداخلية.')} />
+          {canNotes && <NotesPanel ticketNumber={review.ticketNumber} token={session?.access_token} canDeleteAll={['system_admin', 'quality_manager'].includes(profile?.role || '')} onAdded={() => setSuccess('تمت إضافة الملاحظة الداخلية.')} />}
 
           <Panel title="إسناد التذكرة" subtitle="من المسؤول عن هذه المتابعة؟">
             <div className="assign-row">
@@ -508,7 +512,7 @@ export function ReviewDetailPage() {
         </div>
 
         <aside className="detail-side-column">
-          <Panel title={script?.title || 'سكربت الاتصال الأصلي'} subtitle="من صفحة «سكربت المكالمة» في الشيت">
+          {canScript && <Panel title={script?.title || 'سكربت الاتصال الأصلي'} subtitle="من صفحة «سكربت المكالمة» في الشيت">
             {script?.stages?.length ? (
               <div className="script-stages">
                 <p className="script-intro">{script.beforeCall}</p>
@@ -519,7 +523,7 @@ export function ReviewDetailPage() {
             ) : (
               <EmptyState icon={<FileText size={22} />} title="نص السكربت غير متاح بعد" description="سيظهر النص الأصلي كما هو بعد توصيل قراءة الشيت أو تضمينه من النسخة التي جرى فحصها." />
             )}
-          </Panel>
+          </Panel>}
           <Panel title="سجل المحاولات" subtitle="توثيق داخلي مستقل عن آخر نتيجة في الشيت">
             {detail.callsAvailable === false && <Notice title="سجل الاتصالات غير مهيأ" tone="warning">لم تُحمّل أي محاولات؛ قاعدة التشغيل لم تُجهز بعد، لذلك لا نفسر غياب السجل على أنه عدم وجود اتصالات.</Notice>}
             {detail.calls.length ? (

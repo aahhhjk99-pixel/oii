@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Copy, MessageCircle, Phone, Save } from 'lucide-react';
+import { useCan } from '../lib/access';
 
 function normalizePhone(value: string) {
   return value.replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
@@ -7,12 +8,15 @@ function normalizePhone(value: string) {
 
 /** Quick `tel:` dialer. The number is remembered on this device per ticket only (never sent to the server or Sheet). */
 export function QuickCall({ ticketNumber, label = 'اتصال سريع' }: { ticketNumber: string; label?: string }) {
+  const showCall = useCan('widget_quick_call');
+  const showWhatsapp = useCan('widget_whatsapp');
   const key = `nawras:phone:${ticketNumber}`;
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(() => { try { return localStorage.getItem(key) || ''; } catch { return ''; } });
   const clean = normalizePhone(value);
   const save = () => { try { if (clean) localStorage.setItem(key, clean); else localStorage.removeItem(key); } catch { /* ignore */ } setEditing(false); };
 
+  if (!showCall) return null;
   if (editing) {
     return (
       <form className="queue-actions-row" onSubmit={(event) => { event.preventDefault(); save(); if (clean) window.location.href = `tel:${clean}`; }}>
@@ -25,7 +29,7 @@ export function QuickCall({ ticketNumber, label = 'اتصال سريع' }: { tic
   return clean ? (
     <span className="queue-actions-row">
       <a className="button button-small button-primary" href={`tel:${clean}`}><Phone size={14} /> {label}</a>
-      <a className="button button-small button-outline" href={`https://wa.me/${clean.replace(/^\+/, '').replace(/^00/, '')}`} target="_blank" rel="noreferrer" aria-label="محادثة واتساب"><MessageCircle size={14} /> واتساب</a>
+      {showWhatsapp && <a className="button button-small button-outline" href={`https://wa.me/${clean.replace(/^\+/, '').replace(/^00/, '')}`} target="_blank" rel="noreferrer" aria-label="محادثة واتساب"><MessageCircle size={14} /> واتساب</a>}
       <button type="button" className="button button-small button-outline" onClick={() => setEditing(true)} aria-label="تغيير الرقم" dir="ltr">{clean}</button>
     </span>
   ) : (

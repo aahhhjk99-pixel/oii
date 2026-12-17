@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom';
 import {
   AlertOctagon, AlertTriangle, Bell, BellRing, Check, CheckCheck, ClipboardList, Clock3, FileClock, FileText,
-  BarChart3, Gauge, History, LockKeyhole, LogOut, Phone, PhoneCall, PhoneOff, Plus, Printer, RefreshCw, Send, ShieldCheck, Table2, Trash2, UserCheck, UserRound, Users,
+  BarChart3, Gauge, History, LockKeyhole, LogOut, Phone, PhoneCall, PhoneOff, Plus, Printer, RefreshCw, Send, ShieldCheck, Table2, Trash2, UserCheck, UserRound, Users, Pencil, KeySquare,
 } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
@@ -13,6 +13,9 @@ import type { SystemRole } from '../domain/types';
 import { QuickCall, CopyTicketButton } from '../components/QuickTools';
 import { PrioritySelect } from '../components/PrioritySelect';
 import { exportXlsx, printPage } from '../lib/export';
+import { can } from '../lib/access';
+import { AccountEditModal } from '../components/AccountEditModal';
+import { UserAccessModal } from '../components/UserAccessModal';
 
 const roleLabels: Record<SystemRole, string> = {
   system_admin: 'مدير النظام',
@@ -470,7 +473,7 @@ export function CallsPage() {
         description="ثلاث محاولات لكل تذكرة، كل محاولة باسم الحساب الذي نفّذها. بعد الثالثة دون رد تُغلق المتابعة."
         action={<div className="filter-chips">
           <button className="button button-outline" onClick={() => { queue.refresh(); history.refresh(); }}><RefreshCw size={16} /> تحديث</button>
-          {tab === 'history' && <button className="button button-outline" disabled={!history.data?.items.length} onClick={() => {
+          {tab === 'history' && can('act_export') && <button className="button button-outline" disabled={!history.data?.items.length} onClick={() => {
             void exportXlsx(`calls-${new Date().toISOString().slice(0, 10)}.xlsx`, 'البيانات',
               ['التذكرة', 'المحاولة', 'النتيجة', 'الموظف', 'التاريخ', 'إعادة الاتصال', 'الملاحظة'],
               (history.data?.items || []).map((row) => [row.ticket_number, row.attempt_number, callLabel(row.outcome), row.performed_by_name || '', formatArabicDate(row.attempted_at, true), formatArabicDate(row.callback_at, true), row.notes || '']));
@@ -540,10 +543,10 @@ export function ReportsPage() {
     <div className="page-stack">
       <div className="print-only"><h2>تقرير التقييمات السيئة</h2><small>تاريخ الطباعة: {formatArabicDate(new Date().toISOString(), true)}</small></div>
       <PageHeading eyebrow="تحليل الأداء" title="التقارير" description="تقارير مبنية على كامل نتائج الشيت، وليست على صيغ اللوحة المختصرة داخله." action={data ? <div className="filter-chips">
-        <button className="button button-outline" onClick={() => {
+        {can('act_export') && <button className="button button-outline" onClick={() => {
           const rows: Array<Array<string | number>> = [['الملخص', 'القيمة'], ['الصفوف المقروءة', data.rowsSeen], ['المقبولة', data.rowsAccepted], ['المستبعدة', data.rowsRejected], ['التذاكر المكررة', data.duplicateTickets.length], [], ['الحالات', 'العدد'], ...data.statusBreakdown.map((i) => [i.label, i.count]), [], ['أسباب عدم الرضا', 'العدد'], ...data.reasonBreakdown.map((i) => [i.label, i.count]), [], ['المتاجر المتكررة (30 يوماً)', 'العدد'], ...data.repeatedStores.map((i) => [i.store, i.count])];
           void exportXlsx(`report-${new Date().toISOString().slice(0, 10)}.xlsx`, 'التقرير', ['البنود', 'القيم'], rows);
-        }}><Table2 size={16} /> تصدير Excel</button>
+        }}><Table2 size={16} /> تصدير Excel</button>}
         <button className="button button-outline" onClick={() => printPage('تقرير التقييمات')}><Printer size={16} /> طباعة / PDF</button>
       </div> : undefined} />
       <Panel title="قراءة المصدر" subtitle="قراءة مباشرة دون تغيير الملف أو قاعدة التشغيل.">
@@ -572,7 +575,7 @@ export function ReportsPage() {
       {data && <Panel title="المتاجر المتكررة خلال 30 يوماً" subtitle="يعتمد على العمود I عندما يكون متاحاً، وإلا على تواريخ المصدر.">
         {data.repeatedStores.length ? <div className="report-breakdown">{data.repeatedStores.map((item) => <div key={item.store}><span>{item.store}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <EmptyState icon={<AlertTriangle size={22} />} title="لا يوجد تكرار مسجل" description="لا نضيف قيماً تقديرية عند غياب بيانات المصدر." />}
       </Panel>}
-      <QualityReportPanel token={session?.access_token} />
+      {can('widget_quality_report') && <QualityReportPanel token={session?.access_token} />}
       <Panel title="حدود التقرير" className="report-preview">
         <div className="report-indicator-grid"><div><Clock3 size={19} /><strong>مهلة 24 ساعة</strong><span>وقت الوصول التاريخي غير متاح لكل السجلات القديمة.</span></div><div><Phone size={19} /><strong>محاولات الاتصال</strong><span>تحتاج إلى تهيئة قاعدة التشغيل قبل إظهار سجلها.</span></div><div><AlertTriangle size={19} /><strong>التكرار والتصعيد</strong><span>أرقام التذاكر المكررة مستبعدة للمراجعة.</span></div><div><ShieldCheck size={19} /><strong>لا كتابة</strong><span>هذا التقرير قراءة فقط، ولا يغيّر الشيت.</span></div></div>
       </Panel>
@@ -603,7 +606,7 @@ export function PerformancePage() {
       <div className="print-only"><h2>لوحة أداء الفريق</h2><small>تاريخ الطباعة: {formatArabicDate(new Date().toISOString(), true)}</small></div>
       <PageHeading eyebrow="أداء الفريق" title="لوحة الأداء" description="أداء كل حساب من محاولات الاتصال المسجلة والإسنادات، مبنياً على بيانات التشغيل لا على تقديرات." action={<div className="filter-chips">
         <button className="button button-outline" onClick={() => refresh()}><RefreshCw size={16} /> تحديث</button>
-        <button className="button button-outline" disabled={!items.length} onClick={exportRows}><Table2 size={16} /> تصدير Excel</button>
+        {can('act_export') && <button className="button button-outline" disabled={!items.length} onClick={exportRows}><Table2 size={16} /> تصدير Excel</button>}
         <button className="button button-outline" disabled={!items.length} onClick={() => printPage('لوحة الأداء')}><Printer size={16} /> طباعة / PDF</button>
       </div>} />
       {loading ? <Panel><LoadingState label="جاري حساب الأداء" /></Panel> : error ? <ServiceUnavailable error={error} subject="لوحة الأداء" /> : !data ? null : (
@@ -647,7 +650,7 @@ function QualityReportPanel({ token }: { token?: string }) {
           <div className="table-panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>المتجر</th><th>التقييمات</th><th>مفتوحة</th><th>متأخرة</th><th>نسبة الاتصال</th><th>أول استجابة (س)</th><th>أكثر سبب</th><th>الجهة</th></tr></thead><tbody>
             {data.items.slice(0, 15).map((row) => <tr key={row.store}><td><strong>{row.store}</strong></td><td>{formatNumber(row.total)}</td><td>{formatNumber(row.open)}</td><td>{row.overdue ? <StatusBadge value={`${formatNumber(row.overdue)} متأخرة`} /> : '—'}</td><td>{row.contactRate === null ? '—' : `${row.contactRate}%`}</td><td>{row.avgFirstResponseHours ?? '—'}</td><td>{row.topReason || '—'}</td><td>{row.topParty || '—'}</td></tr>)}
           </tbody></table></div></div>
-          <div className="form-actions"><button className="button button-small button-outline" onClick={() => void exportXlsx(`stores-quality-${new Date().toISOString().slice(0, 10)}.xlsx`, 'المتاجر', ['المتجر', 'التقييمات', 'مفتوحة', 'متأخرة', 'نسبة الاتصال', 'أول استجابة (س)', 'أكثر سبب', 'الجهة'], data.items.map((row) => [row.store, row.total, row.open, row.overdue, row.contactRate, row.avgFirstResponseHours, row.topReason, row.topParty]))}><Table2 size={14} /> تصدير المتاجر</button></div>
+          {can('act_export') && <div className="form-actions"><button className="button button-small button-outline" onClick={() => void exportXlsx(`stores-quality-${new Date().toISOString().slice(0, 10)}.xlsx`, 'المتاجر', ['المتجر', 'التقييمات', 'مفتوحة', 'متأخرة', 'نسبة الاتصال', 'أول استجابة (س)', 'أكثر سبب', 'الجهة'], data.items.map((row) => [row.store, row.total, row.open, row.overdue, row.contactRate, row.avgFirstResponseHours, row.topReason, row.topParty]))}><Table2 size={14} /> تصدير المتاجر</button></div>}
         </>
       ) : <EmptyState icon={<BarChart3 size={22} />} title="لا توجد بيانات متاجر" description="تظهر بعد قراءة المصدر." />}
     </Panel>
@@ -688,6 +691,8 @@ export function UsersPage() {
   const [permissionError, setPermissionError] = useState('');
   const [permissionRevision, setPermissionRevision] = useState(0);
   const [permissionBusyColumn, setPermissionBusyColumn] = useState('');
+  const [editUser, setEditUser] = useState<UserProfile | null>(null);
+  const [accessUser, setAccessUser] = useState<UserProfile | null>(null);
 
   async function signOutUser(user: UserProfile) {
     if (!window.confirm(`إنهاء كل جلسات «${user.fullName}»؟`)) return;
@@ -766,11 +771,13 @@ export function UsersPage() {
 
   return (
     <div className="page-stack">
-      <PageHeading eyebrow="إدارة الوصول" title="الحسابات والصلاحيات" description="أنشئ حسابات بأدوار محددة، وعطّل الحساب عند الحاجة بدلاً من حذفه." action={<span className="role-count"><Users size={16} /> {data ? formatNumber(data.items.length) : '—'} حساب</span>} />
+      <PageHeading eyebrow="إدارة الوصول" title="الحسابات والصلاحيات" description="أنشئ حسابات، وعدّل اسم وبريد وكلمة مرور أي حساب، واجمع صلاحياته في مجموعات جاهزة." action={<span className="role-count"><Users size={16} /> {data ? formatNumber(data.items.length) : '—'} حساب</span>} />
       <Notice title="حماية الحسابات" tone="info"><span>لا يوجد تسجيل عام. كلمة المرور لا تُحفظ في سجل التدقيق، والمستخدم يغيّر كلمة المرور عند أول دخول.</span></Notice>
       <Notice title="ربط تيليجرام" tone="info"><span>لتفعيل إشعارات تيليجرام: أنشئ بوتاً من @BotFather وخذ رمزه، وكل مستخدم يفتح @userinfobot ليأخذ معرّف الدردشة، ثم أدخله بجانب اسمه هنا. اختبار الرمز ومعرّف الدردشة يتطلب رمز البوت على الخادم{data?.telegramConfigured === false ? ' (غير مهيأ حالياً)' : ''}.</span></Notice>
       {formError && <Notice title="تعذر إكمال العملية" tone="danger">{formError}</Notice>}
       {notice && <Notice title="تم" tone="success">{notice}</Notice>}
+      {editUser && <AccountEditModal user={editUser} isSelf={editUser.userId === profile?.userId} token={session?.access_token} onClose={() => setEditUser(null)} onSaved={(message) => { setNotice(message); refresh(); }} />}
+      {accessUser && <UserAccessModal userId={accessUser.userId} fullName={accessUser.fullName} role={accessUser.role} token={session?.access_token} onClose={() => setAccessUser(null)} onSaved={(message) => { setNotice(message); refresh(); }} />}
       <div className="users-layout">
         <Panel title="إنشاء حساب" subtitle="الدور يطبق على الخادم ولا يُقبل من الواجهة وحدها.">
           <form className="form-grid user-create-form" onSubmit={createUser}>
@@ -789,6 +796,8 @@ export function UsersPage() {
                 <div className="user-row-main"><strong>{user.fullName}</strong><small dir="ltr">{user.email}</small><div className="user-row-tags"><StatusBadge value={roleLabels[user.role]} /><StatusBadge value={user.isActive ? 'نشط' : 'معطل'} />{user.telegramChatId && <StatusBadge value="تيليجرام مرتبط" />}</div>
                   <div className="telegram-row"><input dir="ltr" inputMode="numeric" className="priority-select mono-value" placeholder="معرّف دردشة تيليجرام" aria-label="معرّف دردشة تيليجرام" value={telegramDraft[user.userId] ?? user.telegramChatId ?? ''} onChange={(event) => setTelegramDraft((current) => ({ ...current, [user.userId]: event.target.value }))} maxLength={21} /><button className="button button-small button-outline" disabled={pendingId === user.userId} onClick={() => void saveTelegram(user)}>حفظ تيليجرام</button></div>
                 </div>
+                <button className="button button-small button-outline" onClick={() => setEditUser(user)}><Pencil size={14} /> تعديل</button>
+                {user.role !== 'system_admin' && <button className="button button-small button-outline" onClick={() => setAccessUser(user)}><KeySquare size={14} /> الصلاحيات</button>}
                 {user.role !== 'system_admin' && <button className="button button-small button-outline" onClick={() => setSelectedPermissionUserId((current) => current === user.userId ? '' : user.userId)}>{selectedPermissionUserId === user.userId ? 'إخفاء الأعمدة' : 'صلاحيات الأعمدة'}</button>}
                 <button className={`button button-small ${user.isActive ? 'button-outline' : 'button-primary'}`} disabled={pendingId === user.userId || user.role === 'system_admin' || user.userId === profile?.userId} onClick={() => void toggleActive(user)}>{pendingId === user.userId ? '...' : user.isActive ? 'تعطيل' : 'تفعيل'}</button>
                 {user.isActive && <button className="button button-small button-outline" title="إنهاء كل جلسات الحساب" disabled={pendingId === user.userId} onClick={() => void signOutUser(user)}><LogOut size={14} /> خروج الأجهزة</button>}
@@ -937,7 +946,7 @@ function auditLabel(value: string) {
     followup_updated: 'تحديث متابعة', write_queued: 'إضافة تحديث معلّق', write_succeeded: 'نجاح كتابة',
     write_failed: 'فشل كتابة', write_conflict: 'تعارض كتابة', sync_started: 'بدء مزامنة', sync_succeeded: 'نجاح مزامنة',
     sync_failed: 'فشل مزامنة', notification_created: 'إنشاء تنبيه', setting_changed: 'تغيير إعداد', other: 'عملية أخرى',
-    note_added: 'إضافة ملاحظة', note_deleted: 'حذف ملاحظة', priority_changed: 'تغيير أولوية', login_alert: 'دخول جديد', signout_all: 'خروج من كل الأجهزة', notifications_archived: 'أرشفة إشعارات قديمة', password_change_completed: 'تغيير كلمة المرور',
+    note_added: 'إضافة ملاحظة', note_deleted: 'حذف ملاحظة', priority_changed: 'تغيير أولوية', login_alert: 'دخول جديد', signout_all: 'خروج من كل الأجهزة', notifications_archived: 'أرشفة إشعارات قديمة', password_change_completed: 'تغيير كلمة المرور', user_updated: 'تعديل بيانات حساب', user_email_changed: 'تغيير بريد الحساب', user_password_reset: 'إعادة تعيين كلمة المرور', permission_group_created: 'إنشاء مجموعة صلاحيات', permission_group_updated: 'تعديل مجموعة صلاحيات', permission_group_deleted: 'حذف مجموعة صلاحيات', user_permissions_changed: 'تغيير صلاحيات حساب', feature_toggled: 'تشغيل/إيقاف مكون',
   };
   return labels[value] || value;
 }

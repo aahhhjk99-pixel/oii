@@ -2,7 +2,7 @@ import { Suspense, useEffect, useMemo, useState } from 'react';
 import { getLang, setLang } from '../lib/i18n';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, BarChart3, Bell, Languages, ClipboardList, FileClock, LayoutDashboard,
+  Activity, BarChart3, Bell, KeySquare, Languages, ClipboardList, FileClock, LayoutDashboard,
   LogOut, Menu, Phone, Settings, ShieldCheck, Star, Users, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -54,26 +54,27 @@ const roleLabel: Record<SystemRole, string> = {
 };
 
 const navigation = [
-  { to: '/', label: 'لوحة التحكم', icon: LayoutDashboard, roles: null, end: true },
-  { to: '/reviews', label: 'التقييمات', icon: Star, roles: null },
-  { to: '/alerts', label: 'الإشعارات', icon: Bell, roles: null },
-  { to: '/reports', label: 'التقارير', icon: BarChart3, roles: null },
-  { to: '/calls', label: 'الاتصالات', icon: Phone, roles: ['system_admin', 'company_manager', 'quality_manager', 'review_agent'] },
-  { to: '/performance', label: 'أداء الفريق', icon: Activity, roles: ['system_admin', 'company_manager', 'quality_manager', 'review_agent'] },
-  { to: '/preferences', label: 'تفضيلات الإشعارات', icon: Bell, roles: null },
-  { to: '/audit', label: 'سجل التدقيق', icon: ShieldCheck, roles: ['system_admin'] },
-  { to: '/users', label: 'إدارة الحسابات', icon: Users, roles: ['system_admin'] },
-  { to: '/settings', label: 'الإعدادات', icon: Settings, roles: ['system_admin'] },
+  { to: '/', label: 'لوحة التحكم', icon: LayoutDashboard, perm: 'page_dashboard', end: true },
+  { to: '/reviews', label: 'التقييمات', icon: Star, perm: 'page_reviews' },
+  { to: '/alerts', label: 'الإشعارات', icon: Bell, perm: 'page_alerts' },
+  { to: '/reports', label: 'التقارير', icon: BarChart3, perm: 'page_reports' },
+  { to: '/calls', label: 'الاتصالات', icon: Phone, perm: 'page_calls' },
+  { to: '/performance', label: 'أداء الفريق', icon: Activity, perm: 'page_performance' },
+  { to: '/preferences', label: 'تفضيلات الإشعارات', icon: Bell, perm: 'page_preferences' },
+  { to: '/audit', label: 'سجل التدقيق', icon: ShieldCheck, perm: 'page_audit' },
+  { to: '/users', label: 'إدارة الحسابات', icon: Users, perm: 'page_users' },
+  { to: '/access', label: 'المجموعات والصلاحيات', icon: KeySquare, perm: 'page_access' },
+  { to: '/settings', label: 'الإعدادات', icon: Settings, perm: 'page_settings' },
 ] as const;
 
 const pageTitles: Array<[string, string]> = [
   ['/reviews/', 'تفاصيل التقييم'], ['/reviews', 'التقييمات'], ['/calls', 'الاتصالات ومحاولات المتابعة'], ['/alerts', 'الإشعارات'],
   ['/reports', 'التقارير'], ['/performance', 'لوحة الأداء'], ['/preferences', 'تفضيلات الإشعارات'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'],
-  ['/users', 'إدارة الحسابات'], ['/settings', 'الإعدادات'], ['/', 'لوحة التحكم'],
+  ['/users', 'إدارة الحسابات'], ['/access', 'المجموعات والصلاحيات'], ['/settings', 'الإعدادات'], ['/', 'لوحة التحكم'],
 ];
 
 export function AppShell() {
-  const { profile, signOut, config, session } = useAuth();
+  const { profile, signOut, config, session, can } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
@@ -81,7 +82,7 @@ export function AppShell() {
     () => pageTitles.find(([path]) => path !== '/' ? location.pathname.startsWith(path) : location.pathname === '/')?.[1] || 'النورس',
     [location.pathname],
   );
-  const items = navigation.filter((item) => !item.roles || (profile && (item.roles as readonly string[]).includes(profile.role)));
+  const items = navigation.filter((item) => can(item.perm));
   const initial = profile?.fullName?.trim().slice(0, 1) || 'ن';
   const unread = useUnreadAlerts(session?.access_token, profile?.role);
   const unreadLabel = unread > 99 ? '99+' : String(unread);
@@ -137,7 +138,7 @@ export function AppShell() {
             <div className="breadcrumb"><span>النورس</span><i>/</i><strong>{title}</strong></div>
           </div>
           <div className="topbar-end">
-            <button type="button" className="icon-button" title={getLang() === 'en' ? 'التبديل إلى العربية' : 'Switch to English'} aria-label="Switch language" onClick={() => { const next = getLang() === 'en' ? 'ar' : 'en'; setLang(next); window.location.reload(); }}><Languages size={18} /></button>
+            {can('widget_language_switch') && <button type="button" className="icon-button" title={getLang() === 'en' ? 'التبديل إلى العربية' : 'Switch to English'} aria-label="Switch language" onClick={() => { const next = getLang() === 'en' ? 'ar' : 'en'; setLang(next); window.location.reload(); }}><Languages size={18} /></button>}
             <Link to="/alerts" className="topbar-alert" aria-label={unread ? `التنبيهات (${unread} غير مقروءة)` : 'التنبيهات'}><Bell size={19} />{unread > 0 && <span className="topbar-alert-dot topbar-alert-count">{unreadLabel}</span>}</Link>
             <div className="user-chip">
               <span className="user-avatar">{initial}</span>
@@ -150,9 +151,9 @@ export function AppShell() {
       </div>
 
       <nav className="mobile-bottom-nav" aria-label="التنقل السريع">
-        <NavLink to="/" end className={({ isActive }) => isActive ? 'mobile-nav-active' : ''} onTouchStart={() => prefetchRoute('/')}><LayoutDashboard size={19} /><span>الرئيسية</span></NavLink>
-        <NavLink to="/reviews" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><ClipboardList size={19} /><span>التقييمات</span></NavLink>
-        <NavLink to="/alerts" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><Bell size={19} /><span>الإشعارات</span></NavLink>
+        {can('page_dashboard') && <NavLink to="/" end className={({ isActive }) => isActive ? 'mobile-nav-active' : ''} onTouchStart={() => prefetchRoute('/')}><LayoutDashboard size={19} /><span>الرئيسية</span></NavLink>}
+        {can('page_reviews') && <NavLink to="/reviews" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><ClipboardList size={19} /><span>التقييمات</span></NavLink>}
+        {can('page_alerts') && <NavLink to="/alerts" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><Bell size={19} /><span>الإشعارات</span></NavLink>}
         <button onClick={() => setMobileMenuOpen(true)}><Menu size={19} /><span>المزيد</span></button>
       </nav>
     </div>
