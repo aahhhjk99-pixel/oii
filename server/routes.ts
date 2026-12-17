@@ -1552,6 +1552,7 @@ apiRouter.post('/reviews/:ticketNumber/assign', requireRoles('system_admin', 'co
 });
 
 let sweepRunning = false;
+let sweepRetryPending = 0;
 
 async function readAllRows(table: string, columns: string, pageSize = 1000): Promise<Array<Record<string, unknown>>> {
   const rows: Array<Record<string, unknown>> = [];
@@ -1577,6 +1578,7 @@ export async function runNotificationSweep(): Promise<void> {
     const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
     const records = dataset.records;
     seen = records.length;
+    sweepRetryPending = 0;
     if (!records.length) return;
     const { data: previousRun } = await admin.from('sync_state').select('state_key').eq('state_key', 'notification_sweep').maybeSingle();
     const firstRun = !previousRun;
@@ -1673,6 +1675,10 @@ export async function runNotificationSweep(): Promise<void> {
   } catch (error) {
     console.error('[notifications] sweep failed', error instanceof Error ? error.message.slice(0, 80) : 'unknown');
     if (!errorCode) errorCode = 'SWEEP_FAILED';
+    if (sweepRetryPending < 2) {
+      sweepRetryPending += 1;
+      setTimeout(() => void runNotificationSweep(), 90_000).unref();
+    }
   } finally {
     sweepRunning = false;
     await admin.from('sync_state').upsert({
