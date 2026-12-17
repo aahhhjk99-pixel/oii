@@ -360,3 +360,27 @@ textarea { resize: vertical; line-height: 1.8; }
 .combo-empty { padding: 7px 9px; font-size: 10px; color: var(--muted); }
 .button-danger-outline { color: var(--red); border-color: rgba(184, 92, 99, .35); }
 .button-danger-outline:hover { background: var(--red-soft); border-color: var(--red); color: var(--red); }
+
+/* ---------- Export / print / performance / notes ---------- */
+.print-only { display: none; }
+@media print {
+  .sidebar, .topbar, .mobile-bottom-nav, .mobile-scrim, .app-footer, .button, .filter-chips, .tabs, .list-toolbar, .back-link { display: none !important; }
+  .main-column { margin: 0 !important; }
+  body { background: #fff !important; }
+  .panel, .queue-card, .table-panel { box-shadow: none !important; border-color: #ddd !important; }
+  .print-only { display: block; }
+}
+.perf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.perf-card { background: #fff; border: 1px solid var(--line); border-radius: 13px; padding: 14px; box-shadow: var(--shadow); display: grid; gap: 4px; }
+.perf-card strong { font-size: 11px; color: var(--muted); font-weight: 600; }
+.perf-card span { font-size: 22px; font-weight: 700; color: var(--plum-dark); }
+.rate-bar { height: 7px; border-radius: 999px; background: var(--line); overflow: hidden; min-width: 60px; }
+.rate-bar i { display: block; height: 100%; background: var(--green); }
+.notes-list { display: grid; gap: 8px; max-height: 320px; overflow: auto; }
+.note-item { background: var(--canvas); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+.note-item p { margin: 0 0 4px; white-space: pre-line; font-size: 11px; line-height: 1.7; }
+.note-item small { color: var(--muted); font-size: 9px; display: flex; justify-content: space-between; gap: 8px; }
+.priority-select { font: inherit; font-size: 11px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.priority-select.priority-urgent { border-color: var(--red); color: var(--red); font-weight: 700; }
+.priority-select.priority-suggest { border-style: dashed; color: var(--gold); }
+.queue-actions-row { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }

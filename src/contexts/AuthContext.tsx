@@ -134,8 +134,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (!client) throw new Error('خدمة الدخول غير مهيأة بعد.');
-    const { error } = await client.auth.signInWithPassword({ email, password });
+    const { data, error } = await client.auth.signInWithPassword({ email, password });
     if (error) throw new Error('البريد أو كلمة المرور غير صحيحة، أو الحساب غير مفعل.');
+    // New-device alert (best effort; never blocks login).
+    if (data.session?.access_token) {
+      void apiFetch('/api/auth/login-alert', data.session.access_token, { method: 'POST', body: '{}' }).catch(() => undefined);
+    }
   }, [client]);
 
   const signOut = useCallback(async () => {

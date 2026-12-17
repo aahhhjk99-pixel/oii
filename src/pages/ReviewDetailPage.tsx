@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowRight, Check, Clock3, FileText, History, LoaderCircle, Phone, ShieldAlert, UserRound, Star } from 'lucide-react';
+import { ArrowRight, Check, Clock3, FileText, History, LoaderCircle, MessageSquarePlus, Phone, ShieldAlert, Trash2, UserRound, Star } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import { ApiError, apiFetch, formatArabicDate } from '../lib/api';
 import { SHEET_LISTS } from '../data/sheetLists';
 import type { CallAttempt, Review } from '../types';
 import { CALL_OUTCOME_LABELS, logCallAttempt, type CallOutcome } from '../lib/calls';
+import { QuickCall, CopyTicketButton } from '../components/QuickTools';
+import { PrioritySelect } from '../components/PrioritySelect';
 import { GENERAL_CELL_COLUMNS, SHEET_COLUMN_LABELS, type GeneralCellColumn } from '../domain/sheet-permissions';
 
 interface ReviewDetailResponse {
@@ -22,6 +24,8 @@ interface ReviewDetailResponse {
   attemptsUsed?: number;
   answered?: boolean;
   assignment?: { userId: string; name: string; isMe: boolean } | null;
+  priority?: string | null;
+  suggestedPriority?: string | null;
   duplicateTicket: boolean;
 }
 interface ScriptResponse {
@@ -317,6 +321,19 @@ export function ReviewDetailPage() {
     }
   }
 
+  async function savePriority(value: string | null) {
+    if (!detail) return;
+    const previous = detail.priority ?? null;
+    setDetail((current) => current ? { ...current, priority: value } : current);
+    try {
+      await apiFetch(`/api/reviews/${encodeURIComponent(ticketNumber)}/priority`, session?.access_token, { method: 'POST', body: JSON.stringify({ priority: value }) });
+      setSuccess(value ? `تم ضبط الأولوية على «${value}».` : 'عادت الأولوية إلى التلقائية.');
+    } catch (reason) {
+      setDetail((current) => current ? { ...current, priority: previous } : current);
+      setError(reason instanceof ApiError ? reason : new ApiError('تعذر حفظ الأولوية.', 0));
+    }
+  }
+
   async function assign(userId: string | null) {
     setBusy(true); setError(null); setSuccess('');
     try {
@@ -354,7 +371,12 @@ export function ReviewDetailPage() {
         eyebrow={`التذكرة ${review.ticketNumber}`}
         title={review.store || 'تفاصيل التقييم'}
         description={review.ticketSubject || review.category || 'متابعة تقييم سلبي'}
-        action={<StatusBadge value={review.operationalStatus || review.followupStatus || 'جديد'} />}
+        action={<div className="filter-chips">
+          <PrioritySelect value={detail.priority} suggested={detail.suggestedPriority} disabled={busy || profile?.role === 'viewer'} onChange={(value) => void savePriority(value)} />
+          {['system_admin', 'company_manager', 'quality_manager', 'review_agent'].includes(profile?.role || '') && <QuickCall ticketNumber={review.ticketNumber} />}
+          <CopyTicketButton ticketNumber={review.ticketNumber} />
+          <StatusBadge value={review.operationalStatus || review.followupStatus || 'جديد'} />
+        </div>}
       />
       {detail.duplicateTicket && <Notice title="التذكرة مكررة في المصدر" tone="danger">القراءة متاحة للمراجعة فقط؛ لن يُسمح بالتحديث أو الكتابة لهذه التذكرة.</Notice>}
       {error && <Notice title="تعذر إكمال الإجراء" tone="danger">{error.message}</Notice>}
@@ -444,6 +466,8 @@ export function ReviewDetailPage() {
             </form>
           </Panel>
 
+          <NotesPanel ticketNumber={review.ticketNumber} token={session?.access_token} canDeleteAll={['system_admin', 'quality_manager'].includes(profile?.role || '')} onAdded={() => setSuccess('تمت إضافة الملاحظة الداخلية.')} />
+
           <Panel title="إسناد التذكرة" subtitle="من المسؤول عن هذه المتابعة؟">
             <div className="assign-row">
               <span>{detail.assignment ? <>مسندة إلى <strong>{detail.assignment.name}</strong></> : 'غير مسندة لأي حساب'}</span>
@@ -511,6 +535,69 @@ export function ReviewDetailPage() {
         </aside>
       </div>
     </div>
+  );
+}
+
+interface TeamNote { note_id: string; body: string; created_by: string; created_at: string; author_name: string; }
+
+function NotesPanel({ ticketNumber, token, canDeleteAll, onAdded }: { ticketNumber: string; token?: string; canDeleteAll: boolean; onAdded: () => void }) {
+  const { profile } = useAuth();
+  const [notes, setNotes] = useState<TeamNote[] | null>(null);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    void apiFetch<{ items: TeamNote[] }>(`/api/reviews/${encodeURIComponent(ticketNumber)}/notes`, token)
+      .then((result) => { if (alive) { setNotes(result.items); setError(''); } })
+      .catch(() => { if (alive) { setNotes([]); setError('تعذر تحميل الملاحظات الداخلية.'); } });
+    return () => { alive = false; };
+  }, [ticketNumber, token, revision]);
+
+  async function add(event: FormEvent) {
+    event.preventDefault();
+    if (!text.trim() || busy) return;
+    setBusy(true); setError('');
+    try {
+      await apiFetch(`/api/reviews/${encodeURIComponent(ticketNumber)}/notes`, token, { method: 'POST', body: JSON.stringify({ body: text.trim() }) });
+      setText(''); onAdded(); setRevision((value) => value + 1);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'تعذر حفظ الملاحظة.'); }
+    finally { setBusy(false); }
+  }
+
+  async function remove(id: string) {
+    if (!window.confirm('حذف هذه الملاحظة نهائياً؟')) return;
+    try {
+      await apiFetch(`/api/notes/${encodeURIComponent(id)}`, token, { method: 'DELETE' });
+      setRevision((value) => value + 1);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'تعذر حذف الملاحظة.'); }
+  }
+
+  const canWrite = profile?.role !== 'viewer';
+  return (
+    <Panel title="ملاحظات الفريق الداخلية" subtitle="للتواصل بين الفريق فقط؛ لا تُرسل إلى الشيت ولا تظهر للتاجر.">
+      {error && <Notice title="ملاحظات داخلية" tone="warning">{error}</Notice>}
+      {notes === null ? <LoadingState label="جاري تحميل الملاحظات" /> : notes.length ? (
+        <div className="notes-list">
+          {notes.map((note) => (
+            <div className="note-item" key={note.note_id}>
+              <p>{note.body}</p>
+              <small><span>{note.author_name} · {formatArabicDate(note.created_at, true)}</span>
+                {(canDeleteAll || note.created_by === profile?.userId) && <button type="button" className="text-button text-danger" onClick={() => void remove(note.note_id)} aria-label="حذف الملاحظة"><Trash2 size={12} /> حذف</button>}
+              </small>
+            </div>
+          ))}
+        </div>
+      ) : <p className="form-microcopy">ما فيش ملاحظات داخلية على هذه التذكرة بعد.</p>}
+      {canWrite && (
+        <form className="note-form" onSubmit={add}>
+          <textarea rows={2} maxLength={2000} value={text} onChange={(event) => setText(event.target.value)} placeholder="اكتب ملاحظة للفريق… (Shift+Enter لسطر جديد)" aria-label="ملاحظة داخلية" />
+          <button className="button button-small button-primary" disabled={busy || !text.trim()}>{busy ? '...' : <><MessageSquarePlus size={14} /> إضافة ملاحظة</>}</button>
+        </form>
+      )}
+    </Panel>
   );
 }
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertOctagon, AlertTriangle, Bell, BellRing, Check, CheckCheck, ClipboardList, Clock3, FileClock, FileText,
-  History, LockKeyhole, Phone, PhoneCall, PhoneOff, Plus, RefreshCw, Send, ShieldCheck, Trash2, UserCheck, UserRound, Users,
+  Gauge, History, LockKeyhole, LogOut, Phone, PhoneCall, PhoneOff, Plus, Printer, RefreshCw, Send, ShieldCheck, Table2, Trash2, UserCheck, UserRound, Users,
 } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
@@ -10,6 +10,9 @@ import { ApiError, apiFetch, formatArabicDate, formatNumber } from '../lib/api';
 import type { AlertItem, AuditEvent, CallAttempt, CallQueueItem, DirectoryUser, NotificationSeverity, Review, UserProfile } from '../types';
 import { CALL_OUTCOME_LABELS as callOutcomeLabels, logCallAttempt, type CallOutcome } from '../lib/calls';
 import type { SystemRole } from '../domain/types';
+import { QuickCall, CopyTicketButton } from '../components/QuickTools';
+import { PrioritySelect } from '../components/PrioritySelect';
+import { downloadCsv, printPage } from '../lib/export';
 
 const roleLabels: Record<SystemRole, string> = {
   system_admin: 'مدير النظام',
@@ -60,6 +63,10 @@ function alertIcon(type: string) {
   if (type === 'manual') return <Send size={19} />;
   if (type === 'merchant_at_risk') return <AlertTriangle size={19} />;
   if (type === 'call_update') return <Phone size={19} />;
+  if (type === 'daily_digest') return <ClipboardList size={19} />;
+  if (type === 'login_alert') return <ShieldCheck size={19} />;
+  if (type === 'note_added') return <FileText size={19} />;
+  if (type === 'priority_changed') return <AlertOctagon size={19} />;
   return <Bell size={19} />;
 }
 
@@ -299,6 +306,19 @@ function QueueCard({ item, token, canAssign, directory, onDone }: {
   const [error, setError] = useState('');
   const review = item.review;
   const exhausted = item.attemptsUsed >= 3;
+  const [priority, setPriority] = useState<string | null>(item.priority || null);
+
+  async function setTicketPriority(value: string | null) {
+    const previous = priority;
+    setPriority(value); setError('');
+    try {
+      await apiFetch(`/api/reviews/${encodeURIComponent(review.ticketNumber)}/priority`, token, { method: 'POST', body: JSON.stringify({ priority: value }) });
+      onDone(value ? `تم ضبط الأولوية على «${value}».` : 'عادت الأولوية إلى التلقائية.');
+    } catch (reason) {
+      setPriority(previous);
+      setError(reason instanceof Error ? reason.message : 'تعذر حفظ الأولوية.');
+    }
+  }
   const needsCallback = outcome === 'no_answer' || outcome === 'callback_requested';
 
   async function submit(event: FormEvent) {
@@ -345,6 +365,7 @@ function QueueCard({ item, token, canAssign, directory, onDone }: {
       </div>
       <div className="queue-card-side">
         <AttemptsProgress used={item.attemptsUsed} />
+        <PrioritySelect value={priority} suggested={item.suggestedPriority} disabled={busy} onChange={(value) => void setTicketPriority(value)} />
         {item.lastOutcome && <small>آخر نتيجة: {callLabel(item.lastOutcome)}{item.lastPerformedBy ? ` · ${item.lastPerformedBy}` : ''}</small>}
         {item.callbackAt && <small>إعادة الاتصال: {formatArabicDate(item.callbackAt, true)}</small>}
         <div className="queue-assign">
@@ -357,6 +378,7 @@ function QueueCard({ item, token, canAssign, directory, onDone }: {
             <span className="form-microcopy">{item.assignment ? `مسندة إلى ${item.assignment.name}` : 'غير مسندة'}</span>
           )}
         </div>
+        <div className="queue-actions-row"><QuickCall ticketNumber={review.ticketNumber} /><CopyTicketButton ticketNumber={review.ticketNumber} /></div>
         {exhausted ? (
           <span className="queue-note">استُخدمت المحاولات الثلاث — أغلِق المتابعة</span>
         ) : (
@@ -427,7 +449,15 @@ export function CallsPage() {
         eyebrow="نظام الاتصالات"
         title="الاتصالات ومحاولات المتابعة"
         description="ثلاث محاولات لكل تذكرة، كل محاولة باسم الحساب الذي نفّذها. بعد الثالثة دون رد تُغلق المتابعة."
-        action={<button className="button button-outline" onClick={() => { queue.refresh(); history.refresh(); }}><RefreshCw size={16} /> تحديث</button>}
+        action={<div className="filter-chips">
+          <button className="button button-outline" onClick={() => { queue.refresh(); history.refresh(); }}><RefreshCw size={16} /> تحديث</button>
+          {tab === 'history' && <button className="button button-outline" disabled={!history.data?.items.length} onClick={() => {
+            downloadCsv(`calls-${new Date().toISOString().slice(0, 10)}.csv`,
+              ['التذكرة', 'المحاولة', 'النتيجة', 'الموظف', 'التاريخ', 'إعادة الاتصال', 'الملاحظة'],
+              (history.data?.items || []).map((row) => [row.ticket_number, row.attempt_number, callLabel(row.outcome), row.performed_by_name || '', formatArabicDate(row.attempted_at, true), formatArabicDate(row.callback_at, true), row.notes || '']));
+          }}><Table2 size={16} /> تصدير Excel</button>}
+          {tab === 'history' && <button className="button button-outline" onClick={() => printPage('سجل الاتصالات')}><Printer size={16} /> طباعة / PDF</button>}
+        </div>}
       />
       {message && <Notice title="تم تسجيل الإجراء" tone="success">{message}</Notice>}
       <Notice title="قواعد الاتصال" tone="info"><span>ثلاث محاولات في أوقات مختلفة. عند عدم الرد سجّل موعد إعادة الاتصال، ولا تعد التاجر بتعويض. المحاولة الرابعة غير متاحة.</span></Notice>
@@ -454,6 +484,7 @@ export function CallsPage() {
         </>
       ) : (
         <>
+          <div className="print-only"><h2>سجل محاولات الاتصال</h2><small>تاريخ الطباعة: {formatArabicDate(new Date().toISOString(), true)}</small></div>
           <div className="list-toolbar">
             <span className="form-microcopy">{canCall ? 'كل محاولة محفوظة باسم الموظف ووقتها ونتيجتها.' : ''}</span>
             <div className="filter-chips">
@@ -487,7 +518,14 @@ export function ReportsPage() {
   }>('/api/reports', session?.access_token);
   return (
     <div className="page-stack">
-      <PageHeading eyebrow="تحليل الأداء" title="التقارير" description="تقارير مبنية على كامل نتائج الشيت، وليست على صيغ اللوحة المختصرة داخله." />
+      <div className="print-only"><h2>تقرير التقييمات السيئة</h2><small>تاريخ الطباعة: {formatArabicDate(new Date().toISOString(), true)}</small></div>
+      <PageHeading eyebrow="تحليل الأداء" title="التقارير" description="تقارير مبنية على كامل نتائج الشيت، وليست على صيغ اللوحة المختصرة داخله." action={data ? <div className="filter-chips">
+        <button className="button button-outline" onClick={() => {
+          const rows: Array<Array<string | number>> = [['الملخص', 'القيمة'], ['الصفوف المقروءة', data.rowsSeen], ['المقبولة', data.rowsAccepted], ['المستبعدة', data.rowsRejected], ['التذاكر المكررة', data.duplicateTickets.length], [], ['الحالات', 'العدد'], ...data.statusBreakdown.map((i) => [i.label, i.count]), [], ['أسباب عدم الرضا', 'العدد'], ...data.reasonBreakdown.map((i) => [i.label, i.count]), [], ['المتاجر المتكررة (30 يوماً)', 'العدد'], ...data.repeatedStores.map((i) => [i.store, i.count])];
+          downloadCsv(`report-${new Date().toISOString().slice(0, 10)}.csv`, ['البنود', 'القيم'], rows);
+        }}><Table2 size={16} /> تصدير Excel</button>
+        <button className="button button-outline" onClick={() => printPage('تقرير التقييمات')}><Printer size={16} /> طباعة / PDF</button>
+      </div> : undefined} />
       <Panel title="قراءة المصدر" subtitle="قراءة مباشرة دون تغيير الملف أو قاعدة التشغيل.">
         <div className="report-controls"><span className="form-microcopy">آخر قراءة: {data?.sourceReadAt ? formatArabicDate(data.sourceReadAt, true) : '—'}</span><button className="button button-primary" disabled={loading} onClick={refresh}><FileText size={16} /> تحديث القراءة</button></div>
       </Panel>
@@ -517,6 +555,63 @@ export function ReportsPage() {
       <Panel title="حدود التقرير" className="report-preview">
         <div className="report-indicator-grid"><div><Clock3 size={19} /><strong>مهلة 24 ساعة</strong><span>وقت الوصول التاريخي غير متاح لكل السجلات القديمة.</span></div><div><Phone size={19} /><strong>محاولات الاتصال</strong><span>تحتاج إلى تهيئة قاعدة التشغيل قبل إظهار سجلها.</span></div><div><AlertTriangle size={19} /><strong>التكرار والتصعيد</strong><span>أرقام التذاكر المكررة مستبعدة للمراجعة.</span></div><div><ShieldCheck size={19} /><strong>لا كتابة</strong><span>هذا التقرير قراءة فقط، ولا يغيّر الشيت.</span></div></div>
       </Panel>
+    </div>
+  );
+}
+
+interface PerformanceRow {
+  userId: string; fullName: string; role: SystemRole; isActive: boolean;
+  attempts: number; answered: number; answeredRate: number | null; ticketsTouched: number;
+  avgFirstResponseHours: number | null; assignedOpen: number; assignedOverdue: number; assignedTotal: number;
+}
+interface PerformanceData {
+  items: PerformanceRow[];
+  summary: { totalAttempts: number; totalAnswered: number; answeredRate: number | null; activeAgents: number; openTickets: number; overdueTickets: number };
+}
+
+export function PerformancePage() {
+  const { session } = useAuth();
+  const { data, error, loading, refresh } = useRefreshable<PerformanceData>('/api/performance', session?.access_token);
+  const items = data?.items || [];
+  const summary = data?.summary;
+  const exportRows = () => downloadCsv(`performance-${new Date().toISOString().slice(0, 10)}.csv`,
+    ['الموظف', 'الدور', 'المحاولات', 'تم الرد', 'نسبة الرد', 'تذاكر تم العمل عليها', 'متوسط أول استجابة (ساعة)', 'مفتوحة مسندة', 'متأخرة مسندة'],
+    items.map((row) => [row.fullName, roleLabels[row.role], row.attempts, row.answered, row.answeredRate === null ? '' : `${row.answeredRate}%`, row.ticketsTouched, row.avgFirstResponseHours ?? '', row.assignedOpen, row.assignedOverdue]));
+  return (
+    <div className="page-stack">
+      <div className="print-only"><h2>لوحة أداء الفريق</h2><small>تاريخ الطباعة: {formatArabicDate(new Date().toISOString(), true)}</small></div>
+      <PageHeading eyebrow="أداء الفريق" title="لوحة الأداء" description="أداء كل حساب من محاولات الاتصال المسجلة والإسنادات، مبنياً على بيانات التشغيل لا على تقديرات." action={<div className="filter-chips">
+        <button className="button button-outline" onClick={refresh}><RefreshCw size={16} /> تحديث</button>
+        <button className="button button-outline" disabled={!items.length} onClick={exportRows}><Table2 size={16} /> تصدير Excel</button>
+        <button className="button button-outline" disabled={!items.length} onClick={() => printPage('لوحة الأداء')}><Printer size={16} /> طباعة / PDF</button>
+      </div>} />
+      {loading ? <Panel><LoadingState label="جاري حساب الأداء" /></Panel> : error ? <ServiceUnavailable error={error} subject="لوحة الأداء" /> : !data ? null : (
+        <>
+          <div className="perf-grid">
+            <div className="perf-card"><strong><PhoneCall size={13} /> إجمالي المحاولات</strong><span>{formatNumber(summary?.totalAttempts || 0)}</span></div>
+            <div className="perf-card"><strong><Check size={13} /> محاولات تم الرد عليها</strong><span>{formatNumber(summary?.totalAnswered || 0)}</span></div>
+            <div className="perf-card"><strong><Gauge size={13} /> نسبة الرد</strong><span>{summary?.answeredRate === null ? '—' : `${summary?.answeredRate ?? 0}%`}</span></div>
+            <div className="perf-card"><strong><Users size={13} /> موظفون نشطون</strong><span>{formatNumber(summary?.activeAgents || 0)}</span></div>
+            <div className="perf-card"><strong><ClipboardList size={13} /> تذاكر مفتوحة</strong><span>{formatNumber(summary?.openTickets || 0)}</span></div>
+            <div className="perf-card"><strong><AlertOctagon size={13} /> متأخرة</strong><span>{formatNumber(summary?.overdueTickets || 0)}</span></div>
+          </div>
+          {items.length ? (
+            <div className="table-panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>الموظف</th><th>الدور</th><th>المحاولات</th><th>تم الرد</th><th>نسبة الرد</th><th>تذاكر</th><th>متوسط أول استجابة</th><th>مسند له</th><th>متأخرة</th></tr></thead><tbody>
+              {items.map((row) => <tr key={row.userId}>
+                <td><strong>{row.fullName}</strong>{!row.isActive && <small> · معطل</small>}</td>
+                <td>{roleLabels[row.role]}</td>
+                <td>{formatNumber(row.attempts)}</td>
+                <td>{formatNumber(row.answered)}</td>
+                <td>{row.answeredRate === null ? '—' : <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><span className="rate-bar"><i style={{ width: `${row.answeredRate}%` }} /></span>{row.answeredRate}%</span>}</td>
+                <td>{formatNumber(row.ticketsTouched)}</td>
+                <td>{row.avgFirstResponseHours === null ? '—' : `${formatNumber(row.avgFirstResponseHours)} س`}</td>
+                <td>{formatNumber(row.assignedOpen)} / {formatNumber(row.assignedTotal)}</td>
+                <td>{row.assignedOverdue ? <StatusBadge value={`${formatNumber(row.assignedOverdue)} متأخرة`} /> : '—'}</td>
+              </tr>)}
+            </tbody></table></div></div>
+          ) : <div className="panel"><EmptyState icon={<Gauge size={24} />} title="ما فيش بيانات أداء بعد" description="تظهر هنا بعد تسجيل أول محاولات اتصال أو إسناد تذاكر." /></div>}
+        </>
+      )}
     </div>
   );
 }
@@ -554,6 +649,16 @@ export function UsersPage() {
   const [permissionError, setPermissionError] = useState('');
   const [permissionRevision, setPermissionRevision] = useState(0);
   const [permissionBusyColumn, setPermissionBusyColumn] = useState('');
+
+  async function signOutUser(user: UserProfile) {
+    if (!window.confirm(`إنهاء كل جلسات «${user.fullName}»؟`)) return;
+    setPendingId(user.userId); setNotice(''); setFormError('');
+    try {
+      const result = await apiFetch<{ message: string }>('/api/auth/signout-all', session?.access_token, { method: 'POST', body: JSON.stringify({ userId: user.userId }) });
+      setNotice(result.message);
+    } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'تعذر إنهاء جلسات الحساب.'); }
+    finally { setPendingId(''); }
+  }
 
   useEffect(() => {
     if (!selectedPermissionUserId) {
@@ -633,6 +738,7 @@ export function UsersPage() {
                 <div className="user-row-main"><strong>{user.fullName}</strong><small dir="ltr">{user.email}</small><div className="user-row-tags"><StatusBadge value={roleLabels[user.role]} /><StatusBadge value={user.isActive ? 'نشط' : 'معطل'} /></div></div>
                 {user.role !== 'system_admin' && <button className="button button-small button-outline" onClick={() => setSelectedPermissionUserId((current) => current === user.userId ? '' : user.userId)}>{selectedPermissionUserId === user.userId ? 'إخفاء الأعمدة' : 'صلاحيات الأعمدة'}</button>}
                 <button className={`button button-small ${user.isActive ? 'button-outline' : 'button-primary'}`} disabled={pendingId === user.userId || user.role === 'system_admin' || user.userId === profile?.userId} onClick={() => void toggleActive(user)}>{pendingId === user.userId ? '...' : user.isActive ? 'تعطيل' : 'تفعيل'}</button>
+                {user.isActive && <button className="button button-small button-outline" title="إنهاء كل جلسات الحساب" disabled={pendingId === user.userId} onClick={() => void signOutUser(user)}><LogOut size={14} /> خروج الأجهزة</button>}
               </article>)}
             </div>
           ) : <EmptyState icon={<Users size={22} />} title="لا توجد حسابات ظاهرة" description="يظهر الحساب بعد توصيل قاعدة التشغيل." />}
@@ -669,6 +775,20 @@ export function SettingsPage() {
   const [writeError, setWriteError] = useState('');
   const [verifyError, setVerifyError] = useState('');
   const [verification, setVerification] = useState<{ rowsSeen: number; rowsAccepted: number; rowsRejected: number; duplicateTickets: string[]; missingTicketCount: number } | null>(null);
+  const { signOut } = useAuth();
+  const [signOutBusy, setSignOutBusy] = useState(false);
+  const [signOutMessage, setSignOutMessage] = useState('');
+
+  async function signOutAllDevices() {
+    if (!window.confirm('إنهاء جميع الجلسات على كل الأجهزة؟ ستحتاج لتسجيل الدخول من جديد.')) return;
+    setSignOutBusy(true); setSignOutMessage('');
+    try {
+      await apiFetch('/api/auth/signout-all', session?.access_token, { method: 'POST', body: '{}' });
+      await signOut();
+    } catch (reason) {
+      setSignOutMessage(reason instanceof Error ? reason.message : 'تعذر إنهاء الجلسات.');
+    } finally { setSignOutBusy(false); }
+  }
 
   async function verifyReadOnlySource() {
     if (!config?.sheetsReadConfigured) return;
@@ -732,6 +852,11 @@ export function SettingsPage() {
           <div className="setting-info-box"><strong>الإعداد الأولي لمرة واحدة</strong><p>{data?.bootstrapUsed ? 'تم استهلاك إعداد المدير الأول. الحسابات الجديدة ينشئها مدير النظام.' : 'مدير النظام الأول يُنشأ برمز خادمي أحادي الاستخدام؛ لا يوجد تسجيل عام.'}</p></div>
           <p className="settings-note">لا تُحفظ نسخة كاملة من التقييمات في Supabase، ولا تُستخدم قاعدة التشغيل بديلاً عن الشيت.</p>
         </Panel>
+        <Panel title="حماية الدخول" subtitle="تنبيه عند الدخول من جهاز جديد وإمكانية إنهاء كل الجلسات.">
+          <div className="setting-info-box"><strong>تنبيه الأجهزة الجديدة</strong><p>عند تسجيل الدخول من جهاز جديد يصلك إشعار في صفحة الإشعارات، ويصل تنبيه لمدير النظام أيضاً.</p></div>
+          {signOutMessage && <Notice title="تعذر تنفيذ الطلب" tone="danger">{signOutMessage}</Notice>}
+          <div className="form-actions"><button className="button button-outline button-danger-outline" disabled={signOutBusy} onClick={() => void signOutAllDevices()}><LogOut size={15} /> {signOutBusy ? 'جاري الإنفاذ…' : 'تسجيل الخروج من كل الأجهزة'}</button></div>
+        </Panel>
       </div>
       <Panel title="سياسة المزامنة" className="sync-policy-panel">
         <ol className="sync-policy-list"><li><span>1</span>قراءة المصدر والتحقق من تفرّد رقم التذكرة.</li><li><span>2</span>إيقاف التحديث عند وجود رقم مكرر أو تعارض خلايا.</li><li><span>3</span>الكتابة المعتمدة خلوية: A وC:U، باستثناء B والعناوين والصيغ؛ صلاحيات الأعمدة منفصلة لكل حساب.</li><li><span>4</span>تسجيل النتيجة والفاعل والقيم السابقة والجديدة في سجل التدقيق.</li></ol>
@@ -745,7 +870,7 @@ function alertLabel(value: string) {
     new_review: 'تقييم سلبي جديد', call_due: 'موعد اتصال مستحق', repeat_store_issue: 'تكرار تقييمات لمتجر',
     merchant_at_risk: 'التاجر يفكر في إيقاف التعامل', sync_failed: 'فشل في المزامنة',
     write_conflict: 'تعارض في بيانات المتابعة', followup_overdue: 'تجاوز مهلة 24 ساعة', write_pending: 'تحديث بانتظار الإرسال',
-    call_exhausted: 'استنفاد المحاولات الثلاث', callback_due: 'موعد إعادة الاتصال', assignment: 'إسناد تذكرة', manual: 'رسالة من الإدارة', call_update: 'تحديث اتصال',
+    call_exhausted: 'استنفاد المحاولات الثلاث', callback_due: 'موعد إعادة الاتصال', assignment: 'إسناد تذكرة', manual: 'رسالة من الإدارة', call_update: 'تحديث اتصال', daily_digest: 'ملخص اليوم', login_alert: 'دخول جديد', note_added: 'ملاحظة داخلية', priority_changed: 'تغيير أولوية',
   };
   return labels[value] || 'تنبيه متابعة';
 }

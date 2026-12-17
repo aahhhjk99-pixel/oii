@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { calculateDashboardMetrics } from '../src/domain/analytics';
 import { authorizeAction, reviewActionContext } from '../src/domain/access-control';
@@ -17,9 +17,9 @@ import { CALL_SCRIPT } from '../src/data/callScript';
 import { authOf, requireAuth, requireRoles } from './auth';
 import {
   appConfiguration, GOOGLE_APPS_SCRIPT_URL, GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
-  NAWRAS_BOOTSTRAP_TOKEN, SUPABASE_PUBLISHABLE_KEY,
+  NAWRAS_BOOTSTRAP_TOKEN, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL,
 } from './config';
-import { getAdminClient, ServiceConfigurationError } from './db';
+import { getAdminClient, getAuthClient, ServiceConfigurationError } from './db';
 import { readAppsScriptReviewPayload, SheetsBridgeError, writeAppsScriptCells } from './apps-script-bridge';
 import { parseReviewSheetPayload, ReviewSheetError, type ReviewDataset } from './review-reader';
 import { connectionStatusFor, MAX_CALL_ATTEMPTS, requiresCallback } from '../src/domain/calls';
@@ -644,12 +644,22 @@ apiRouter.get('/reviews/:ticketNumber', requireRoles(...roles), async (req, res)
       formulaColumns,
       permissionsAvailable: access.available,
       ...(await callContextFor(auth.userId, review.ticketNumber)),
+      ...(await priorityContextFor(review)),
       duplicateTicket: false,
     });
   } catch (error) {
     return sendSheetReadError(res, error);
   }
 });
+
+async function priorityContextFor(review: { ticketNumber: string; stars: number | null; badReviews30Days: number | null }) {
+  try {
+    const { data } = await getAdminClient().from('ticket_priorities').select('priority').eq('ticket_number', review.ticketNumber).maybeSingle();
+    return { priority: data?.priority || null, suggestedPriority: suggestPriority(review) };
+  } catch {
+    return { priority: null, suggestedPriority: suggestPriority(review) };
+  }
+}
 
 async function callContextFor(userId: string, ticketNumber: string) {
   try {
@@ -1490,6 +1500,7 @@ apiRouter.get('/calls/queue', requireRoles(...roles), async (req, res) => {
     for (let index = 0; index < tickets.length; index += 80) chunks.push(tickets.slice(index, index + 80));
     const attempts: Array<{ call_attempt_id: string; ticket_number: string; attempt_number: number; outcome: string; notes: string | null; callback_at: string | null; attempted_at: string; performed_by: string }> = [];
     const assignments: Array<{ ticket_number: string; assigned_to: string; updated_at: string }> = [];
+    const priorities = new Map<string, string>();
     let assignmentError: unknown = null;
     for (const chunk of chunks) {
       const [{ data: attemptRows, error: attemptsError }, { data: assignmentRows, error: assignError }] = await Promise.all([
@@ -1498,6 +1509,8 @@ apiRouter.get('/calls/queue', requireRoles(...roles), async (req, res) => {
           .in('ticket_number', chunk).order('attempt_number').limit(1000),
         admin.from('review_assignments').select('ticket_number,assigned_to,updated_at').in('ticket_number', chunk).limit(1000),
       ]);
+      const { data: priorityRows } = await admin.from('ticket_priorities').select('ticket_number,priority').in('ticket_number', chunk).limit(1000);
+      for (const row of priorityRows || []) priorities.set(String(row.ticket_number), String(row.priority));
       if (attemptsError || assignError) { assignmentError = attemptsError || assignError; break; }
       attempts.push(...(attemptRows || []));
       assignments.push(...(assignmentRows || []));
@@ -1528,6 +1541,8 @@ apiRouter.get('/calls/queue', requireRoles(...roles), async (req, res) => {
         lastPerformedBy: last ? names.get(last.performed_by) || 'موظف' : null,
         callbackAt: last?.callback_at || null,
         answered: list.some((row) => row.outcome === 'answered'),
+        priority: priorities.get(review.ticketNumber) || null,
+        suggestedPriority: suggestPriority(review),
         assignment: assignment ? { userId: assignment.assigned_to, name: names.get(assignment.assigned_to) || 'حساب', updatedAt: assignment.updated_at } : null,
       };
     });
@@ -1536,7 +1551,9 @@ apiRouter.get('/calls/queue', requireRoles(...roles), async (req, res) => {
     else if (filter === 'overdue') items = items.filter((item) => item.review.slaState === 'overdue');
     else if (filter === 'callback') items = items.filter((item) => item.callbackAt && Date.parse(item.callbackAt) <= now && !item.answered);
     else items = items.filter((item) => !item.answered);
-    items.sort((a, b) => (priority[a.review.slaState] - priority[b.review.slaState])
+    const rank = (value: string | null) => (value === 'عاجل' ? 0 : value === 'عادي' ? 1 : value === 'منخفض' ? 3 : 2);
+    items.sort((a, b) => (rank(a.priority || a.suggestedPriority) - rank(b.priority || b.suggestedPriority))
+      || (priority[a.review.slaState] - priority[b.review.slaState])
       || Date.parse(a.review.contactBefore || '') - Date.parse(b.review.contactBefore || '')
       || a.attemptsUsed - b.attemptsUsed);
     return res.json({ items: items.slice(0, 200) });
@@ -1608,6 +1625,266 @@ apiRouter.post('/reviews/:ticketNumber/assign', requireRoles('system_admin', 'co
     return res.json({ ok: true, assignedTo: target, message: target ? 'تم إسناد التذكرة.' : 'تم إلغاء الإسناد.' });
   } catch {
     return sendError(res, 503, 'assignment_failed', 'تعذر حفظ الإسناد.');
+  }
+});
+
+/* ---------------------------------------------------------------- *
+ * Team notes, priority, login alerts, sign-out, performance
+ * ---------------------------------------------------------------- */
+const PRIORITIES = ['عاجل', 'عادي', 'منخفض'] as const;
+type Priority = (typeof PRIORITIES)[number];
+
+/** Suggested priority from the Sheet facts; never overrides a manual choice. */
+function suggestPriority(review: { stars: number | null; badReviews30Days: number | null }): Priority | null {
+  if ((review.stars !== null && review.stars <= 2) || (review.badReviews30Days !== null && review.badReviews30Days >= 3)) return 'عاجل';
+  if ((review.badReviews30Days ?? 0) >= 2) return 'عادي';
+  return null;
+}
+
+apiRouter.get('/reviews/:ticketNumber/notes', requireRoles(...roles), async (req, res) => {
+  try {
+    const ticketNumber = String(req.params.ticketNumber || '').trim();
+    if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+    const { data, error } = await getAdminClient().from('ticket_notes')
+      .select('note_id,ticket_number,body,created_by,created_at')
+      .eq('ticket_number', ticketNumber).order('created_at', { ascending: false }).limit(200);
+    if (error) return sendError(res, 503, 'notes_unavailable', 'تعذر تحميل الملاحظات الداخلية.');
+    const names = await userNames((data || []).map((row) => row.created_by));
+    return res.json({ items: (data || []).map((row) => ({ ...row, author_name: names.get(row.created_by as string) || 'موظف' })) });
+  } catch {
+    return sendError(res, 503, 'notes_unavailable', 'تعذر تحميل الملاحظات الداخلية.');
+  }
+});
+
+apiRouter.post('/reviews/:ticketNumber/notes', requireRoles(...roles), async (req, res) => {
+  const parsed = z.object({ body: z.string().trim().min(1).max(2000) }).strict().safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_note', 'اكتب ملاحظة بين 1 و2000 حرف.');
+  const ticketNumber = String(req.params.ticketNumber || '').trim();
+  if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+  const auth = authOf(req);
+  try {
+    const admin = getAdminClient();
+    const dataset = await readReviewsFromAppsScript();
+    const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
+    if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
+    await ensureReviewReceipt(ticketNumber, new Date().toISOString());
+    const { data: note, error } = await admin.from('ticket_notes').insert({
+      ticket_number: ticketNumber, body: parsed.data.body, created_by: auth.userId,
+    }).select('note_id,ticket_number,body,created_by,created_at').maybeSingle();
+    if (error || !note) return sendError(res, 503, 'note_insert_failed', 'تعذر حفظ الملاحظة.');
+    void (async () => {
+      try {
+        const accounts = await activeAccounts();
+        const { data: assignment } = await admin.from('review_assignments').select('assigned_to').eq('ticket_number', ticketNumber).maybeSingle();
+        const recipients = [...new Set([
+          ...(assignment?.assigned_to ? [assignment.assigned_to as string] : []),
+          ...recipientsForRoles(accounts, ['quality_manager', 'system_admin']),
+        ])].filter((id) => id !== auth.userId);
+        if (recipients.length) {
+          await deliverNotifications([{
+            type: 'note_added', title: 'ملاحظة داخلية جديدة على تذكرة', severity: 'info',
+            message: `${auth.profile.fullName} أضاف ملاحظة على تذكرة ${ticketNumber}: ${parsed.data.body.slice(0, 160)}`,
+            ticketNumber, recipients, dedupeKey: `note:${note.note_id}`,
+          }]);
+        }
+      } catch { /* best effort */ }
+    })();
+    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'system', outcome: 'info' });
+    return res.json({ note: { ...note, author_name: auth.profile.fullName } });
+  } catch {
+    return sendError(res, 503, 'note_insert_failed', 'تعذر حفظ الملاحظة.');
+  }
+});
+
+apiRouter.delete('/notes/:id', requireRoles('system_admin', 'company_manager', 'quality_manager'), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const admin = getAdminClient();
+    const { data: note } = await admin.from('ticket_notes').select('note_id,created_by').eq('note_id', req.params.id).maybeSingle();
+    if (!note) return sendError(res, 404, 'note_not_found', 'الملاحظة غير موجودة.');
+    if (auth.profile.role !== 'system_admin' && note.created_by !== auth.userId) return sendError(res, 403, 'forbidden', 'يمكنك حذف ملاحظاتك فقط.');
+    const { error } = await admin.from('ticket_notes').delete().eq('note_id', note.note_id);
+    if (error) return sendError(res, 503, 'note_delete_failed', 'تعذر حذف الملاحظة.');
+    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'system', outcome: 'info' });
+    return res.json({ ok: true });
+  } catch {
+    return sendError(res, 503, 'note_delete_failed', 'تعذر حذف الملاحظة.');
+  }
+});
+
+apiRouter.post('/reviews/:ticketNumber/priority', requireRoles(...roles), async (req, res) => {
+  const parsed = z.object({ priority: z.enum(PRIORITIES).nullable() }).strict().safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_priority', 'الأولوية غير صالحة.');
+  if (authOf(req).profile.role === 'viewer') return sendError(res, 403, 'forbidden', 'حساب المشاهد لا يعدّل الأولوية.');
+  const ticketNumber = String(req.params.ticketNumber || '').trim();
+  if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+  const auth = authOf(req);
+  try {
+    const admin = getAdminClient();
+    const dataset = await readReviewsFromAppsScript();
+    const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
+    if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
+    await ensureReviewReceipt(ticketNumber, new Date().toISOString());
+    if (!parsed.data.priority) {
+      await admin.from('ticket_priorities').delete().eq('ticket_number', ticketNumber);
+    } else {
+      const { error } = await admin.from('ticket_priorities').upsert({
+        ticket_number: ticketNumber, priority: parsed.data.priority, set_by: auth.userId, updated_at: new Date().toISOString(),
+      }, { onConflict: 'ticket_number' });
+      if (error) return sendError(res, 503, 'priority_failed', 'تعذر حفظ الأولوية.');
+      if (parsed.data.priority === 'عاجل') {
+        const accounts = await activeAccounts();
+        const recipients = recipientsForRoles(accounts, ['quality_manager', 'system_admin']).filter((id) => id !== auth.userId);
+        void deliverNotifications([{
+          type: 'priority_changed', title: 'تذكرة عاجلة', severity: 'danger',
+          message: `${auth.profile.fullName} رفع أولوية تذكرة ${ticketNumber} إلى «عاجل».`,
+          ticketNumber, recipients, dedupeKey: `priority_urgent:${ticketNumber}:${Date.now()}`,
+        }]).catch(() => undefined);
+      }
+    }
+    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'system', outcome: 'info' });
+    return res.json({ ok: true, priority: parsed.data.priority });
+  } catch {
+    return sendError(res, 503, 'priority_failed', 'تعذر حفظ الأولوية.');
+  }
+});
+
+const loginAlertSchema = z.object({ deviceHint: z.string().max(200).optional() }).strict();
+
+apiRouter.post('/auth/login-alert', requireRoles(...roles), async (req, res) => {
+  if (!loginAlertSchema.safeParse(req.body ?? {}).success) return sendError(res, 400, 'invalid_login_alert', 'بيانات غير صالحة.');
+  const auth = authOf(req);
+  try {
+    const admin = getAdminClient();
+    const fingerprint = `${req.get('user-agent') || ''}|${req.get('x-forwarded-for') || req.ip || ''}`;
+    const hash = createHash('sha256').update(fingerprint).digest('hex').slice(0, 32);
+    const { data: known } = await admin.from('login_events').select('device_hash')
+      .eq('user_id', auth.userId).eq('device_hash', hash).maybeSingle();
+    if (known) return res.json({ ok: true, newDevice: false });
+    await admin.from('login_events').insert({ user_id: auth.userId, device_hash: hash }).then(() => undefined, () => undefined);
+    const accounts = await activeAccounts();
+    const admins = recipientsForRoles(accounts, ['system_admin']).filter((id) => id !== auth.userId);
+    const drafts: NotificationDraft[] = [];
+    if (admins.length) {
+      drafts.push({
+        type: 'login_alert', title: 'دخول جديد لحساب', severity: 'warning',
+        message: `${auth.profile.fullName} سجّل الدخول من جهاز جديد (${(req.get('user-agent') || '').slice(0, 80)}).`,
+        recipients: admins, dedupeKey: `login:${auth.userId}:${hash}`,
+      });
+    }
+    if (auth.profile.role !== 'system_admin') {
+      drafts.push({
+        type: 'login_alert', title: 'دخول من جهاز جديد على حسابك', severity: 'info',
+        message: 'إذا لم تكن أنت، غيّر كلمة المرور فوراً واستخدم «تسجيل الخروج من كل الأجهزة».',
+        recipients: [auth.userId], dedupeKey: `login_self:${auth.userId}:${hash}`,
+      });
+    }
+    if (drafts.length) await deliverNotifications(drafts).catch(() => undefined);
+    return res.json({ ok: true, newDevice: true });
+  } catch {
+    return res.json({ ok: true, newDevice: false });
+  }
+});
+
+apiRouter.post('/auth/signout-all', requireRoles(...roles), async (req, res) => {
+  const parsed = z.object({ userId: z.string().uuid().optional() }).strict().safeParse(req.body ?? {});
+  if (!parsed.success) return sendError(res, 400, 'invalid_request', 'بيانات غير صالحة.');
+  const auth = authOf(req);
+  const target = parsed.data.userId || auth.userId;
+  if (target !== auth.userId && auth.profile.role !== 'system_admin') return sendError(res, 403, 'forbidden', 'مدير النظام فقط يمكنه تسجيل الخروج لحسابات أخرى.');
+  try {
+    if (target === auth.userId) {
+      const { error } = await getAuthClient().auth.admin.signOut(auth.accessToken, 'global');
+      if (error) return sendError(res, 503, 'signout_failed', 'تعذر إنهاء الجلسات حالياً.');
+    } else {
+      const response = await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(target)}/logout?scope=global`, {
+        method: 'POST',
+        headers: { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (!response.ok) return sendError(res, 503, 'signout_failed', 'الخادم لا يدعم إنهاء جلسات حساب آخر؛ اطلب من صاحب الحساب استخدام الزر في الإعدادات.');
+    }
+    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'user', subjectUserId: target, outcome: 'info' });
+    return res.json({ ok: true, message: 'تم إنهاء جميع الجلسات. ستحتاج لتسجيل الدخول من جديد.' });
+  } catch {
+    return sendError(res, 503, 'signout_failed', 'تعذر إنهاء الجلسات حالياً.');
+  }
+});
+
+apiRouter.get('/performance', requireRoles('system_admin', 'company_manager', 'quality_manager', 'review_agent'), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const dataset = await readReviewsFromAppsScript();
+    const attempts = (await readAllRows('call_attempts', 'ticket_number,attempt_number,outcome,attempted_at,performed_by')).map((row) => ({
+      ticket_number: String(row.ticket_number),
+      attempt_number: Number(row.attempt_number),
+      outcome: String(row.outcome),
+      attempted_at: String(row.attempted_at),
+      performed_by: String(row.performed_by),
+    }));
+    const assignments = (await readAllRows('review_assignments', 'ticket_number,assigned_to')).map((row) => ({
+      ticket_number: String(row.ticket_number), assigned_to: String(row.assigned_to),
+    }));
+    const { data: users } = await getAdminClient().from('app_users').select('user_id,full_name,role,is_active').limit(500);
+    const closedAtByTicket = new Map(dataset.records.map((review) => [review.ticketNumber, review.closedAt]));
+    const openTickets = new Set(dataset.records.filter((review) => review.followupStatus !== 'مغلق').map((review) => review.ticketNumber));
+    const overdueTickets = new Set(dataset.records.filter((review) => review.followupStatus !== 'مغلّق' && review.slaState === 'overdue').map((review) => review.ticketNumber));
+
+    const byUser = new Map<string, { attempts: number; answered: number; ticketsTouched: Set<string>; firstResponseMs: number[]; }>();
+    for (const attempt of attempts) {
+      const entry = byUser.get(attempt.performed_by) || { attempts: 0, answered: 0, ticketsTouched: new Set<string>(), firstResponseMs: [] };
+      entry.attempts += 1;
+      if (attempt.outcome === 'answered') entry.answered += 1;
+      entry.ticketsTouched.add(attempt.ticket_number);
+      if (attempt.attempt_number === 1) {
+        const closed = closedAtByTicket.get(attempt.ticket_number);
+        const closedMs = closed ? Date.parse(closed) : Number.NaN;
+        const attemptMs = Date.parse(attempt.attempted_at);
+        if (Number.isFinite(closedMs) && Number.isFinite(attemptMs) && attemptMs >= closedMs) entry.firstResponseMs.push(attemptMs - closedMs);
+      }
+      byUser.set(attempt.performed_by, entry);
+    }
+    const assignCount = new Map<string, { open: number; overdue: number; total: number }>();
+    for (const row of assignments) {
+      const entry = assignCount.get(row.assigned_to) || { open: 0, overdue: 0, total: 0 };
+      entry.total += 1;
+      if (openTickets.has(row.ticket_number)) entry.open += 1;
+      if (overdueTickets.has(row.ticket_number)) entry.overdue += 1;
+      assignCount.set(row.assigned_to, entry);
+    }
+    const avg = (values: number[]) => (values.length ? Math.round((values.reduce((a, b) => a + b, 0) / values.length) / 360000) / 10 : null);
+    let rows = (users || []).map((user) => {
+      const entry = byUser.get(user.user_id);
+      const assigned = assignCount.get(user.user_id);
+      return {
+        userId: user.user_id, fullName: user.full_name, role: user.role, isActive: user.is_active,
+        attempts: entry?.attempts || 0,
+        answered: entry?.answered || 0,
+        answeredRate: entry?.attempts ? Math.round(((entry.answered || 0) / entry.attempts) * 100) : null,
+        ticketsTouched: entry?.ticketsTouched.size || 0,
+        avgFirstResponseHours: avg(entry?.firstResponseMs || []),
+        assignedOpen: assigned?.open || 0,
+        assignedOverdue: assigned?.overdue || 0,
+        assignedTotal: assigned?.total || 0,
+      };
+    }).filter((row) => row.attempts > 0 || row.assignedTotal > 0 || row.role !== 'viewer');
+    if (auth.profile.role === 'review_agent') rows = rows.filter((row) => row.userId === auth.userId);
+    rows.sort((a, b) => b.attempts - a.attempts);
+    const totalAttempts = rows.reduce((sum, row) => sum + row.attempts, 0);
+    const totalAnswered = rows.reduce((sum, row) => sum + row.answered, 0);
+    return res.json({
+      items: rows,
+      summary: {
+        totalAttempts,
+        totalAnswered,
+        answeredRate: totalAttempts ? Math.round((totalAnswered / totalAttempts) * 100) : null,
+        activeAgents: rows.filter((row) => row.attempts > 0).length,
+        openTickets: openTickets.size,
+        overdueTickets: overdueTickets.size,
+      },
+    });
+  } catch {
+    return sendError(res, 503, 'performance_unavailable', 'تعذر تحميل أداء الفريق حالياً.');
   }
 });
 
@@ -1713,6 +1990,14 @@ export async function runNotificationSweep(): Promise<void> {
           ticketNumber: review.ticketNumber, recipients: base, dedupeKey: `call_due:${review.ticketNumber}`,
         });
       }
+      const dueMs = review.contactBefore ? Date.parse(review.contactBefore) : Number.NaN;
+      if (Number.isFinite(dueMs) && dueMs > now && dueMs - now <= 3_600_000) {
+        auto.push({
+          type: 'call_due', title: 'باقي أقل من ساعة على موعد الاتصال', severity: 'warning',
+          message: `${label}: موعد الاتصال ${when(review.contactBefore)}. سجّل المحاولة قبل انتهاء المهلة.`,
+          ticketNumber: review.ticketNumber, recipients: base, dedupeKey: `call_due_1h:${review.ticketNumber}`,
+        });
+      }
       if ((review.traderStatus || '').includes('يفكّر يوقف')) {
         auto.push({
           type: 'merchant_at_risk', title: 'التاجر يفكّر يوقف التعامل', severity: 'danger',
@@ -1728,6 +2013,15 @@ export async function runNotificationSweep(): Promise<void> {
           ticketNumber: review.ticketNumber, recipients: owner ? [owner] : staff, dedupeKey: `callback:${review.ticketNumber}:${latest.attempt_number}`,
         });
       }
+    }
+    const hourTripoli = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Tripoli', hour: '2-digit', hour12: false }).format(new Date(now)));
+    const dateTripoli = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Tripoli', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now));
+    if (hourTripoli >= 8) {
+      auto.push({
+        type: 'daily_digest', title: 'ملخص اليوم', severity: 'info',
+        message: `التذاكر المفتوحة: ${open.length} · متأخرة: ${open.filter((review) => review.slaState === 'overdue').length} · تقترب من الموعد: ${open.filter((review) => review.slaState === 'due_soon').length} · بلا أي محاولة: ${open.filter((review) => !latestByTicket.has(review.ticketNumber)).length}.`,
+        recipients: managers, dedupeKey: `digest:${dateTripoli}`,
+      });
     }
     if (auto.length) {
       created += await deliverNotifications(auto).catch((error) => { errorCode = 'AUTO_NOTIFY'; throw error; });

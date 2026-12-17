@@ -93,6 +93,8 @@ export interface CallQueueItem {
   lastPerformedBy: string | null;
   callbackAt: string | null;
   answered: boolean;
+  priority?: string | null;
+  suggestedPriority?: string | null;
   assignment: { userId: string; name: string; updatedAt: string } | null;
 }
 
