@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import type { SystemRole } from '../src/domain/types';
-import { getAdminClient, getAuthClient, ServiceConfigurationError } from './db';
+import { getAdminClient, getAuthClient, getUserSessionClient, ServiceConfigurationError } from './db';
 
 export interface AuthProfile {
   userId: string;
@@ -33,11 +33,17 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   try {
     const { data, error } = await getAuthClient().auth.getUser(match[1]);
     if (error || !data.user) return res.status(401).json({ error: { code: 'invalid_session', message: 'انتهت الجلسة. سجّل الدخول من جديد.' } });
-    const { data: row, error: profileError } = await getAdminClient()
+    const profileQuery = (client: ReturnType<typeof getAdminClient>) => client
       .from('app_users')
       .select('user_id,full_name,email,role,is_active,must_change_password')
-      .eq('user_id', data.user.id)
+      .eq('user_id', data.user!.id)
       .maybeSingle();
+    let { data: row, error: profileError } = await profileQuery(getAdminClient());
+    if (profileError) {
+      // Privileged key unavailable or rejected: fall back to the user's own session,
+      // which can only read this account's profile row.
+      ({ data: row, error: profileError } = await profileQuery(getUserSessionClient(match[1])));
+    }
     if (profileError) return res.status(503).json({ error: { code: 'profile_unavailable', message: 'تعذر التحقق من صلاحية الحساب.' } });
     if (!row || !knownRoles.has(row.role)) return res.status(403).json({ error: { code: 'account_not_provisioned', message: 'لم يُسند لهذا الحساب دور في المنظومة.' } });
     if (!row.is_active) return res.status(403).json({ error: { code: 'account_disabled', message: 'هذا الحساب معطل. تواصل مع مدير النظام.' } });

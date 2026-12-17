@@ -31,3 +31,15 @@ export function getAuthClient(): SupabaseClient {
   }
   return authClient;
 }
+
+/**
+ * Client that calls PostgREST with the signed-in user's token. RLS on app_users allows
+ * each account to read only its own profile row (see the self-profile select policy).
+ */
+export function getUserSessionClient(accessToken: string): SupabaseClient {
+  if (!SUPABASE_PUBLISHABLE_KEY) throw new ServiceConfigurationError();
+  return createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+    global: { headers: { Authorization: `Bearer ${accessToken}`, 'X-Client-Info': 'nawras-operations-server' } },
+  });
+}
