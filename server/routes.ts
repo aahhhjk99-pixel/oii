@@ -1679,7 +1679,8 @@ apiRouter.get('/calls/queue', requirePerm('page_calls'), async (req, res) => {
     else if (filter === 'overdue') items = items.filter((item) => item.review.slaState === 'overdue');
     else if (filter === 'callback') items = items.filter((item) => item.callbackAt && Date.parse(item.callbackAt) <= now && !item.answered);
     else items = items.filter((item) => !item.answered);
-    return items.map((item) => ({ ...item, nextStep: nextStepFor(item as never), idleHours: idleHoursFor(item as never) }));
+    // Always send an explicit response: a bare `return array` never ends the request in Express 5.
+    return res.json({ items: items.map((item) => ({ ...item, nextStep: nextStepFor(item as never), idleHours: idleHoursFor(item as never) })) });
   } catch (error) {
     return sendSheetReadError(res, error);
   }
