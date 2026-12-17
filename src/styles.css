@@ -396,3 +396,12 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .text-button.text-danger { color: var(--red); }
 
 .load-more-row { display: flex; justify-content: center; padding: 6px 0; }
+
+.saved-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+.saved-filter-chip { display: inline-flex; align-items: center; background: var(--plum-soft, #efe6f4); border-radius: 999px; overflow: hidden; font-size: 11px; }
+.saved-filter-chip button { border: 0; background: transparent; padding: 4px 9px; cursor: pointer; font: inherit; color: var(--plum-dark); }
+.saved-filter-chip button + button { padding: 4px 7px; color: var(--muted); font-size: 13px; }
+.toggle-row { display: flex; gap: 8px; align-items: center; font-size: 12px; cursor: pointer; }
+
+.telegram-row { display: flex; gap: 6px; align-items: center; flex-basis: 100%; }
+.telegram-row input { flex: 1; max-width: 220px; }

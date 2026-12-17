@@ -20,3 +20,9 @@ export function printPage(title: string) {
   window.print();
   setTimeout(() => { document.title = previous; }, 500);
 }
+
+/** Real Excel (.xlsx) export; the writer library is loaded only when the user exports. */
+export async function exportXlsx(filename: string, sheetName: string, headers: string[], rows: Array<Array<string | number | null | undefined>>) {
+  const { downloadXlsx } = await import('./xlsx');
+  await downloadXlsx(filename, sheetName, headers, rows);
+}

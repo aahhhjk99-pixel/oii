@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { apiRouter, runNotificationSweep } from './routes';
+import { apiRouter, runNotificationArchive, runNotificationSweep } from './routes';
 
 const app = express();
 const httpServer = createHttpServer(app);
@@ -103,4 +103,6 @@ httpServer.listen(port, '0.0.0.0', () => {
 // Automatic notifications: new tickets from the Sheet, 24h SLA, callbacks, merchant risk.
 const NOTIFY_SWEEP_MS = 10 * 60_000;
 setTimeout(() => void runNotificationSweep(), 20_000).unref();
+setTimeout(() => void runNotificationArchive(), 60_000).unref();
+setInterval(() => void runNotificationArchive(), 6 * 3_600_000).unref();
 setInterval(() => void runNotificationSweep(), NOTIFY_SWEEP_MS).unref();

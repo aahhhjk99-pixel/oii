@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, Search, SlidersHorizontal, Star } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, StatusBadge } from '../components/ui';
@@ -27,7 +27,10 @@ const LIST_FILTERS = [
   { key: 'trader', label: 'وضع التاجر', list: 'traderStatus' },
 ] as const;
 
-const ALL_FILTER_KEYS = ['q', 'status', ...LIST_FILTERS.map((item) => item.key)] as const;
+const ALL_FILTER_KEYS = ['q', 'status', 'priority', 'from', 'to', ...LIST_FILTERS.map((item) => item.key)] as const;
+const SAVED_FILTERS_KEY = 'nawras:savedFilters';
+interface SavedFilter { name: string; params: string; }
+function loadSaved(): SavedFilter[] { try { const raw = JSON.parse(localStorage.getItem(SAVED_FILTERS_KEY) || '[]'); return Array.isArray(raw) ? raw.filter((item) => item && typeof item.name === 'string' && typeof item.params === 'string').slice(0, 30) : []; } catch { return []; } }
 
 const pageSize = 25;
 
@@ -40,7 +43,11 @@ export function ReviewsPage() {
   const [listValues, setListValues] = useState<Record<string, string>>(() => Object.fromEntries(
     LIST_FILTERS.map((item) => [item.key, searchParams.get(item.key) || '']),
   ));
-  const [showFilters, setShowFilters] = useState(() => LIST_FILTERS.some((item) => searchParams.get(item.key)));
+  const [priority, setPriority] = useState(searchParams.get('priority') || '');
+  const [dateFrom, setDateFrom] = useState(searchParams.get('from') || '');
+  const [dateTo, setDateTo] = useState(searchParams.get('to') || '');
+  const [savedFilters, setSavedFilters] = useState<SavedFilter[]>(() => loadSaved());
+  const [showFilters, setShowFilters] = useState(() => LIST_FILTERS.some((item) => searchParams.get(item.key)) || Boolean(searchParams.get('priority') || searchParams.get('from') || searchParams.get('to')));
   const [page, setPage] = useState(Number(searchParams.get('page') || '1'));
   const [result, setResult] = useState<ReviewsResponse | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
@@ -48,19 +55,33 @@ export function ReviewsPage() {
 
   useEffect(() => { setQuery(submittedQuery); }, [submittedQuery]);
 
+  const [revision, setRevision] = useState(0);
+  const silentRef = useRef(false);
   useEffect(() => {
     let alive = true;
-    setLoading(true);
+    if (!silentRef.current) setLoading(true);
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (submittedQuery.trim()) params.set('q', submittedQuery.trim());
     if (status) params.set('status', status);
+    if (priority) params.set('priority', priority);
+    if (dateFrom) params.set('from', dateFrom);
+    if (dateTo) params.set('to', dateTo);
     LIST_FILTERS.forEach((item) => { if (listValues[item.key]) params.set(item.key, listValues[item.key]); });
     void apiFetch<ReviewsResponse>(`/api/reviews?${params}`, session?.access_token)
       .then((data) => { if (alive) { setResult(data); setError(null); } })
       .catch((reason) => { if (alive) { setResult(null); setError(reason instanceof ApiError ? reason : new ApiError('تعذر تحميل التقييمات.', 0)); } })
-      .finally(() => { if (alive) setLoading(false); });
+      .finally(() => { if (alive) { setLoading(false); silentRef.current = false; } });
     return () => { alive = false; };
-  }, [session?.access_token, submittedQuery, status, listValues, page]);
+  }, [session?.access_token, submittedQuery, status, priority, dateFrom, dateTo, listValues, page, revision]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      silentRef.current = true;
+      setRevision((value) => value + 1);
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   function submitSearch(event: FormEvent) {
     event.preventDefault();
@@ -68,19 +89,39 @@ export function ReviewsPage() {
     const next = new URLSearchParams();
     if (query.trim()) next.set('q', query.trim());
     if (status) next.set('status', status);
+    if (priority) next.set('priority', priority);
+    if (dateFrom) next.set('from', dateFrom);
+    if (dateTo) next.set('to', dateTo);
     LIST_FILTERS.forEach((item) => { if (listValues[item.key]) next.set(item.key, listValues[item.key]); });
     setSearchParams(next);
   }
 
+  function persistSaved(next: SavedFilter[]) { setSavedFilters(next); try { localStorage.setItem(SAVED_FILTERS_KEY, JSON.stringify(next)); } catch { /* storage full/blocked */ } }
+  function saveCurrentFilters() {
+    const name = window.prompt('اسم الفلتر المحفوظ:')?.trim();
+    if (!name) return;
+    const params = new URLSearchParams(searchParams).toString();
+    if (!params) { window.alert('طبّق فلتراً أو بحثاً أولاً.'); return; }
+    persistSaved([{ name: name.slice(0, 60), params }, ...savedFilters.filter((item) => item.name !== name)].slice(0, 30));
+  }
+  function applySaved(saved: SavedFilter) {
+    const params = new URLSearchParams(saved.params);
+    setSearchParams(params);
+    setQuery(params.get('q') || ''); setStatus(params.get('status') || ''); setPriority(params.get('priority') || '');
+    setDateFrom(params.get('from') || ''); setDateTo(params.get('to') || '');
+    setListValues(Object.fromEntries(LIST_FILTERS.map((item) => [item.key, params.get(item.key) || ''])));
+    setPage(Number(params.get('page') || '1'));
+  }
+
   function clearFilters() {
     setQuery('');
-    setStatus('');
+    setStatus(''); setPriority(''); setDateFrom(''); setDateTo('');
     setListValues({});
     setPage(1);
     setSearchParams(new URLSearchParams());
   }
 
-  const activeFilterCount = (status ? 1 : 0) + LIST_FILTERS.filter((item) => listValues[item.key]).length + (submittedQuery.trim() ? 1 : 0);
+  const activeFilterCount = (status ? 1 : 0) + (priority ? 1 : 0) + (dateFrom ? 1 : 0) + (dateTo ? 1 : 0) + LIST_FILTERS.filter((item) => listValues[item.key]).length + (submittedQuery.trim() ? 1 : 0);
 
   const disconnected = error?.code === 'sheets_not_configured' || error?.status === 503;
   const totalPages = result ? Math.max(1, Math.ceil(result.total / pageSize)) : 1;
@@ -105,7 +146,24 @@ export function ReviewsPage() {
       </form>
       {showFilters && (
         <div className="panel list-filter-panel">
+          {savedFilters.length > 0 && (
+            <div className="saved-filters">
+              <span className="form-microcopy">فلاتر محفوظة:</span>
+              {savedFilters.map((saved) => <span className="saved-filter-chip" key={saved.name}><button type="button" onClick={() => applySaved(saved)}>{saved.name}</button><button type="button" aria-label={`حذف ${saved.name}`} onClick={() => persistSaved(savedFilters.filter((item) => item.name !== saved.name))}>×</button></span>)}
+            </div>
+          )}
           <div className="form-grid">
+            <FormField label="الأولوية">
+              <select value={priority} onChange={(e) => { setPriority(e.target.value); setPage(1); }}>
+                <option value="">الكل</option>
+                <option value="عاجل">عاجل</option>
+                <option value="عادي">عادي</option>
+                <option value="منخفض">منخفض</option>
+                <option value="none">بدون أولوية</option>
+              </select>
+            </FormField>
+            <FormField label="تاريخ الإغلاق من"><input type="date" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPage(1); }} /></FormField>
+            <FormField label="تاريخ الإغلاق إلى"><input type="date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPage(1); }} /></FormField>
             {LIST_FILTERS.map((item) => (
               <FormField key={item.key} label={item.label}>
                 <select value={listValues[item.key] || ''} onChange={(e) => { setListValues((current) => ({ ...current, [item.key]: e.target.value })); setPage(1); }}>
@@ -115,7 +173,8 @@ export function ReviewsPage() {
               </FormField>
             ))}
           </div>
-          <div className="filter-actions"><button type="button" className="button button-small button-outline" onClick={clearFilters}>مسح كل الفلاتر</button></div>
+          <div className="filter-actions"><button type="button" className="button button-small button-outline" onClick={clearFilters}>مسح كل الفلاتر</button>
+            <button type="button" className="button button-small" onClick={saveCurrentFilters}>حفظ الفلاتر الحالية</button></div>
         </div>
       )}
 

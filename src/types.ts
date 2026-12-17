@@ -7,6 +7,7 @@ export interface UserProfile {
   role: SystemRole;
   isActive: boolean;
   mustChangePassword: boolean;
+  telegramChatId?: string | null;
 }
 
 export interface PublicConfig {

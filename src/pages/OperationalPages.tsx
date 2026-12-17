@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertOctagon, AlertTriangle, Bell, BellRing, Check, CheckCheck, ClipboardList, Clock3, FileClock, FileText,
-  Gauge, History, LockKeyhole, LogOut, Phone, PhoneCall, PhoneOff, Plus, Printer, RefreshCw, Send, ShieldCheck, Table2, Trash2, UserCheck, UserRound, Users,
+  BarChart3, Gauge, History, LockKeyhole, LogOut, Phone, PhoneCall, PhoneOff, Plus, Printer, RefreshCw, Send, ShieldCheck, Table2, Trash2, UserCheck, UserRound, Users,
 } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
@@ -12,7 +12,7 @@ import { CALL_OUTCOME_LABELS as callOutcomeLabels, logCallAttempt, type CallOutc
 import type { SystemRole } from '../domain/types';
 import { QuickCall, CopyTicketButton } from '../components/QuickTools';
 import { PrioritySelect } from '../components/PrioritySelect';
-import { downloadCsv, printPage } from '../lib/export';
+import { exportXlsx, printPage } from '../lib/export';
 
 const roleLabels: Record<SystemRole, string> = {
   system_admin: 'مدير النظام',
@@ -28,17 +28,28 @@ function useRefreshable<T>(path: string, accessToken?: string) {
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  const silentRef = useRef(false);
+  const refresh = useCallback((silent = false) => { silentRef.current = silent; setRevision((value) => value + 1); }, []);
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    if (!silentRef.current) setLoading(true);
     void apiFetch<T>(path, accessToken)
       .then((result) => { if (active) { setData(result); setError(null); } })
       .catch((reason) => { if (active) { setData(null); setError(reason instanceof ApiError ? reason : new ApiError('تعذر تحميل البيانات.', 0)); } })
-      .finally(() => { if (active) setLoading(false); });
+      .finally(() => { if (active) { setLoading(false); silentRef.current = false; } });
     return () => { active = false; };
   }, [path, accessToken, revision]);
   return { data, error, loading, refresh };
+}
+
+/** Silently re-fetches every `ms` while the tab is visible. */
+function useLiveRefresh(refresh: (silent?: boolean) => void, ms = 60_000) {
+  const latest = useRef(refresh);
+  latest.current = refresh;
+  useEffect(() => {
+    const timer = window.setInterval(() => { if (!document.hidden) latest.current(true); }, ms);
+    return () => window.clearInterval(timer);
+  }, [ms]);
 }
 
 function ServiceUnavailable({ error, subject }: { error: ApiError | null; subject: string }) {
@@ -82,6 +93,7 @@ export function AlertsPage() {
   const [formError, setFormError] = useState('');
   const [sending, setSending] = useState(false);
   const [sendRevision, setSendRevision] = useState(0);
+  useLiveRefresh(refresh, 60_000);
   const [directory, setDirectory] = useState<DirectoryUser[] | null>(null);
   const canSend = canSendManual(profile?.role);
 
@@ -195,7 +207,7 @@ export function AlertsPage() {
             <div className="list-toolbar-actions">
               <button className="button button-small button-outline" disabled={!unreadCount || busyId === 'all'} onClick={() => void markAllRead()}><CheckCheck size={14} /> تعليم الكل كمقروء</button>
               <button className="button button-small button-outline button-danger-outline" disabled={!readCount || busyId === 'delete-read'} onClick={() => void deleteRead()}><Trash2 size={14} /> حذف المقروءة</button>
-              <button className="button button-small button-outline" onClick={refresh}><RefreshCw size={14} /> تحديث</button>
+              <button className="button button-small button-outline" onClick={() => refresh()}><RefreshCw size={14} /> تحديث</button>
             </div>
           </div>
           {loading ? <Panel><LoadingState label="جاري تحميل الإشعارات" /></Panel> : error ? <ServiceUnavailable error={error} subject="الإشعارات" /> : data?.items.length ? (
@@ -421,6 +433,7 @@ export function CallsPage() {
   const queue = useRefreshable<{ items: CallQueueItem[] }>(`/api/calls/queue?filter=${queueFilter}`, session?.access_token);
   useEffect(() => { setQueueVisible(30); }, [queueFilter]);
   const history = useRefreshable<{ items: CallAttempt[] }>(`/api/calls?limit=150${historyMine ? '&mine=1' : ''}`, session?.access_token);
+  useLiveRefresh(queue.refresh, 60_000);
   const [message, setMessage] = useState('');
   const [queueVisible, setQueueVisible] = useState(30);
   const [directory, setDirectory] = useState<DirectoryUser[]>([]);
@@ -458,7 +471,7 @@ export function CallsPage() {
         action={<div className="filter-chips">
           <button className="button button-outline" onClick={() => { queue.refresh(); history.refresh(); }}><RefreshCw size={16} /> تحديث</button>
           {tab === 'history' && <button className="button button-outline" disabled={!history.data?.items.length} onClick={() => {
-            downloadCsv(`calls-${new Date().toISOString().slice(0, 10)}.csv`,
+            void exportXlsx(`calls-${new Date().toISOString().slice(0, 10)}.xlsx`, 'البيانات',
               ['التذكرة', 'المحاولة', 'النتيجة', 'الموظف', 'التاريخ', 'إعادة الاتصال', 'الملاحظة'],
               (history.data?.items || []).map((row) => [row.ticket_number, row.attempt_number, callLabel(row.outcome), row.performed_by_name || '', formatArabicDate(row.attempted_at, true), formatArabicDate(row.callback_at, true), row.notes || '']));
           }}><Table2 size={16} /> تصدير Excel</button>}
@@ -529,12 +542,12 @@ export function ReportsPage() {
       <PageHeading eyebrow="تحليل الأداء" title="التقارير" description="تقارير مبنية على كامل نتائج الشيت، وليست على صيغ اللوحة المختصرة داخله." action={data ? <div className="filter-chips">
         <button className="button button-outline" onClick={() => {
           const rows: Array<Array<string | number>> = [['الملخص', 'القيمة'], ['الصفوف المقروءة', data.rowsSeen], ['المقبولة', data.rowsAccepted], ['المستبعدة', data.rowsRejected], ['التذاكر المكررة', data.duplicateTickets.length], [], ['الحالات', 'العدد'], ...data.statusBreakdown.map((i) => [i.label, i.count]), [], ['أسباب عدم الرضا', 'العدد'], ...data.reasonBreakdown.map((i) => [i.label, i.count]), [], ['المتاجر المتكررة (30 يوماً)', 'العدد'], ...data.repeatedStores.map((i) => [i.store, i.count])];
-          downloadCsv(`report-${new Date().toISOString().slice(0, 10)}.csv`, ['البنود', 'القيم'], rows);
+          void exportXlsx(`report-${new Date().toISOString().slice(0, 10)}.xlsx`, 'التقرير', ['البنود', 'القيم'], rows);
         }}><Table2 size={16} /> تصدير Excel</button>
         <button className="button button-outline" onClick={() => printPage('تقرير التقييمات')}><Printer size={16} /> طباعة / PDF</button>
       </div> : undefined} />
       <Panel title="قراءة المصدر" subtitle="قراءة مباشرة دون تغيير الملف أو قاعدة التشغيل.">
-        <div className="report-controls"><span className="form-microcopy">آخر قراءة: {data?.sourceReadAt ? formatArabicDate(data.sourceReadAt, true) : '—'}</span><button className="button button-primary" disabled={loading} onClick={refresh}><FileText size={16} /> تحديث القراءة</button></div>
+        <div className="report-controls"><span className="form-microcopy">آخر قراءة: {data?.sourceReadAt ? formatArabicDate(data.sourceReadAt, true) : '—'}</span><button className="button button-primary" disabled={loading} onClick={() => refresh()}><FileText size={16} /> تحديث القراءة</button></div>
       </Panel>
       {loading ? <Panel><LoadingState label="جاري التحقق من المصدر" /></Panel> : error ? <ServiceUnavailable error={error} subject="التقارير" /> : !data ? <Notice title="لا توجد بيانات متاحة" tone="info">لم يكتمل اتصال القراءة بعد.</Notice> : null}
       {data && (
@@ -559,6 +572,7 @@ export function ReportsPage() {
       {data && <Panel title="المتاجر المتكررة خلال 30 يوماً" subtitle="يعتمد على العمود I عندما يكون متاحاً، وإلا على تواريخ المصدر.">
         {data.repeatedStores.length ? <div className="report-breakdown">{data.repeatedStores.map((item) => <div key={item.store}><span>{item.store}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <EmptyState icon={<AlertTriangle size={22} />} title="لا يوجد تكرار مسجل" description="لا نضيف قيماً تقديرية عند غياب بيانات المصدر." />}
       </Panel>}
+      <QualityReportPanel token={session?.access_token} />
       <Panel title="حدود التقرير" className="report-preview">
         <div className="report-indicator-grid"><div><Clock3 size={19} /><strong>مهلة 24 ساعة</strong><span>وقت الوصول التاريخي غير متاح لكل السجلات القديمة.</span></div><div><Phone size={19} /><strong>محاولات الاتصال</strong><span>تحتاج إلى تهيئة قاعدة التشغيل قبل إظهار سجلها.</span></div><div><AlertTriangle size={19} /><strong>التكرار والتصعيد</strong><span>أرقام التذاكر المكررة مستبعدة للمراجعة.</span></div><div><ShieldCheck size={19} /><strong>لا كتابة</strong><span>هذا التقرير قراءة فقط، ولا يغيّر الشيت.</span></div></div>
       </Panel>
@@ -581,14 +595,14 @@ export function PerformancePage() {
   const { data, error, loading, refresh } = useRefreshable<PerformanceData>('/api/performance', session?.access_token);
   const items = data?.items || [];
   const summary = data?.summary;
-  const exportRows = () => downloadCsv(`performance-${new Date().toISOString().slice(0, 10)}.csv`,
+  const exportRows = () => void exportXlsx(`performance-${new Date().toISOString().slice(0, 10)}.xlsx`, 'البيانات',
     ['الموظف', 'الدور', 'المحاولات', 'تم الرد', 'نسبة الرد', 'تذاكر تم العمل عليها', 'متوسط أول استجابة (ساعة)', 'مفتوحة مسندة', 'متأخرة مسندة'],
     items.map((row) => [row.fullName, roleLabels[row.role], row.attempts, row.answered, row.answeredRate === null ? '' : `${row.answeredRate}%`, row.ticketsTouched, row.avgFirstResponseHours ?? '', row.assignedOpen, row.assignedOverdue]));
   return (
     <div className="page-stack">
       <div className="print-only"><h2>لوحة أداء الفريق</h2><small>تاريخ الطباعة: {formatArabicDate(new Date().toISOString(), true)}</small></div>
       <PageHeading eyebrow="أداء الفريق" title="لوحة الأداء" description="أداء كل حساب من محاولات الاتصال المسجلة والإسنادات، مبنياً على بيانات التشغيل لا على تقديرات." action={<div className="filter-chips">
-        <button className="button button-outline" onClick={refresh}><RefreshCw size={16} /> تحديث</button>
+        <button className="button button-outline" onClick={() => refresh()}><RefreshCw size={16} /> تحديث</button>
         <button className="button button-outline" disabled={!items.length} onClick={exportRows}><Table2 size={16} /> تصدير Excel</button>
         <button className="button button-outline" disabled={!items.length} onClick={() => printPage('لوحة الأداء')}><Printer size={16} /> طباعة / PDF</button>
       </div>} />
@@ -623,12 +637,29 @@ export function PerformancePage() {
   );
 }
 
+function QualityReportPanel({ token }: { token?: string }) {
+  const { data, error, loading } = useRefreshable<{ items: Array<{ store: string; total: number; open: number; overdue: number; contactRate: number | null; avgFirstResponseHours: number | null; topReason: string | null; topParty: string | null }>; summary: { stores: number; overdue: number; avgFirstResponseHours: number | null } }>('/api/quality', token);
+  return (
+    <Panel title="جودة البيانات حسب المتجر" subtitle="المتأخر أولاً، مع نسبة الاتصال ومتوسط أول استجابة (ساعة).">
+      {loading ? <LoadingState label="جاري حساب جودة المتاجر" /> : error ? <ServiceUnavailable error={error} subject="تقرير الجودة" /> : data?.items.length ? (
+        <>
+          <div className="form-microcopy" style={{ marginBottom: 8 }}>المتاجر: {formatNumber(data.summary.stores)} · متأخرة: {formatNumber(data.summary.overdue)}{data.summary.avgFirstResponseHours !== null ? ` · متوسط أول استجابة ${formatNumber(data.summary.avgFirstResponseHours)} س` : ''}</div>
+          <div className="table-panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>المتجر</th><th>التقييمات</th><th>مفتوحة</th><th>متأخرة</th><th>نسبة الاتصال</th><th>أول استجابة (س)</th><th>أكثر سبب</th><th>الجهة</th></tr></thead><tbody>
+            {data.items.slice(0, 15).map((row) => <tr key={row.store}><td><strong>{row.store}</strong></td><td>{formatNumber(row.total)}</td><td>{formatNumber(row.open)}</td><td>{row.overdue ? <StatusBadge value={`${formatNumber(row.overdue)} متأخرة`} /> : '—'}</td><td>{row.contactRate === null ? '—' : `${row.contactRate}%`}</td><td>{row.avgFirstResponseHours ?? '—'}</td><td>{row.topReason || '—'}</td><td>{row.topParty || '—'}</td></tr>)}
+          </tbody></table></div></div>
+          <div className="form-actions"><button className="button button-small button-outline" onClick={() => void exportXlsx(`stores-quality-${new Date().toISOString().slice(0, 10)}.xlsx`, 'المتاجر', ['المتجر', 'التقييمات', 'مفتوحة', 'متأخرة', 'نسبة الاتصال', 'أول استجابة (س)', 'أكثر سبب', 'الجهة'], data.items.map((row) => [row.store, row.total, row.open, row.overdue, row.contactRate, row.avgFirstResponseHours, row.topReason, row.topParty]))}><Table2 size={14} /> تصدير المتاجر</button></div>
+        </>
+      ) : <EmptyState icon={<BarChart3 size={22} />} title="لا توجد بيانات متاجر" description="تظهر بعد قراءة المصدر." />}
+    </Panel>
+  );
+}
+
 export function AuditPage() {
   const { session } = useAuth();
   const { data, error, loading, refresh } = useRefreshable<{ items: AuditEvent[]; columnPermissionAuditAvailable?: boolean }>('/api/audit?limit=100', session?.access_token);
   return (
     <div className="page-stack">
-      <PageHeading eyebrow="تتبع العمليات" title="سجل التدقيق" description="سجل قراءة فقط؛ لا يوجد في النظام مسار لتعديل أحداث التدقيق أو حذفها." action={<button className="button button-outline" onClick={refresh}><RefreshCw size={16} /> تحديث</button>} />
+      <PageHeading eyebrow="تتبع العمليات" title="سجل التدقيق" description="سجل قراءة فقط؛ لا يوجد في النظام مسار لتعديل أحداث التدقيق أو حذفها." action={<button className="button button-outline" onClick={() => refresh()}><RefreshCw size={16} /> تحديث</button>} />
       {data?.columnPermissionAuditAvailable === false && <Notice title="سجل منح الأعمدة غير متاح" tone="warning">لم يُفعّل بعد مخطط سجل الصلاحيات في قاعدة التشغيل؛ لن نعرض هذه الأحداث على أنها موجودة.</Notice>}
       {loading ? <Panel><LoadingState label="جاري تحميل سجل التدقيق" /></Panel> : error ? <ServiceUnavailable error={error} subject="سجل التدقيق" /> : data?.items.length ? (
         <div className="table-panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>الوقت</th><th>المستخدم</th><th>العملية</th><th>الموضوع</th><th>الحقول المتغيرة</th><th>النتيجة</th></tr></thead><tbody>
@@ -641,7 +672,8 @@ export function AuditPage() {
 
 export function UsersPage() {
   const { session, profile } = useAuth();
-  const { data, error, loading, refresh } = useRefreshable<{ items: UserProfile[] }>('/api/users', session?.access_token);
+  const { data, error, loading, refresh } = useRefreshable<{ items: UserProfile[]; telegramConfigured?: boolean }>('/api/users', session?.access_token);
+  const [telegramDraft, setTelegramDraft] = useState<Record<string, string>>({});
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -706,6 +738,17 @@ export function UsersPage() {
     finally { setPendingId(''); }
   }
 
+  async function saveTelegram(user: UserProfile) {
+    const value = (telegramDraft[user.userId] ?? user.telegramChatId ?? '').trim();
+    setPendingId(user.userId); setNotice(''); setFormError('');
+    try {
+      await apiFetch(`/api/users/${encodeURIComponent(user.userId)}`, session?.access_token, { method: 'PATCH', body: JSON.stringify({ telegramChatId: value || null }) });
+      setNotice(value ? `تم ربط تيليجرام للحساب ${user.fullName}.` : `تم إلغاء ربط تيليجرام للحساب ${user.fullName}.`);
+      refresh();
+    } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'تعذر حفظ معرّف تيليجرام.'); }
+    finally { setPendingId(''); }
+  }
+
   async function toggleColumnGrant(column: string, granted: boolean) {
     if (!selectedPermissionUserId || permissionBusyColumn) return;
     setPermissionBusyColumn(column); setPermissionError(''); setNotice('');
@@ -725,6 +768,7 @@ export function UsersPage() {
     <div className="page-stack">
       <PageHeading eyebrow="إدارة الوصول" title="الحسابات والصلاحيات" description="أنشئ حسابات بأدوار محددة، وعطّل الحساب عند الحاجة بدلاً من حذفه." action={<span className="role-count"><Users size={16} /> {data ? formatNumber(data.items.length) : '—'} حساب</span>} />
       <Notice title="حماية الحسابات" tone="info"><span>لا يوجد تسجيل عام. كلمة المرور لا تُحفظ في سجل التدقيق، والمستخدم يغيّر كلمة المرور عند أول دخول.</span></Notice>
+      <Notice title="ربط تيليجرام" tone="info"><span>لتفعيل إشعارات تيليجرام: أنشئ بوتاً من @BotFather وخذ رمزه، وكل مستخدم يفتح @userinfobot ليأخذ معرّف الدردشة، ثم أدخله بجانب اسمه هنا. اختبار الرمز ومعرّف الدردشة يتطلب رمز البوت على الخادم{data?.telegramConfigured === false ? ' (غير مهيأ حالياً)' : ''}.</span></Notice>
       {formError && <Notice title="تعذر إكمال العملية" tone="danger">{formError}</Notice>}
       {notice && <Notice title="تم" tone="success">{notice}</Notice>}
       <div className="users-layout">
@@ -742,7 +786,9 @@ export function UsersPage() {
             <div className="user-list">
               {data.items.map((user) => <article className="user-row" key={user.userId}>
                 <span className="user-avatar user-avatar-large"><UserRound size={18} /></span>
-                <div className="user-row-main"><strong>{user.fullName}</strong><small dir="ltr">{user.email}</small><div className="user-row-tags"><StatusBadge value={roleLabels[user.role]} /><StatusBadge value={user.isActive ? 'نشط' : 'معطل'} /></div></div>
+                <div className="user-row-main"><strong>{user.fullName}</strong><small dir="ltr">{user.email}</small><div className="user-row-tags"><StatusBadge value={roleLabels[user.role]} /><StatusBadge value={user.isActive ? 'نشط' : 'معطل'} />{user.telegramChatId && <StatusBadge value="تيليجرام مرتبط" />}</div>
+                  <div className="telegram-row"><input dir="ltr" inputMode="numeric" className="priority-select mono-value" placeholder="معرّف دردشة تيليجرام" aria-label="معرّف دردشة تيليجرام" value={telegramDraft[user.userId] ?? user.telegramChatId ?? ''} onChange={(event) => setTelegramDraft((current) => ({ ...current, [user.userId]: event.target.value }))} maxLength={21} /><button className="button button-small button-outline" disabled={pendingId === user.userId} onClick={() => void saveTelegram(user)}>حفظ تيليجرام</button></div>
+                </div>
                 {user.role !== 'system_admin' && <button className="button button-small button-outline" onClick={() => setSelectedPermissionUserId((current) => current === user.userId ? '' : user.userId)}>{selectedPermissionUserId === user.userId ? 'إخفاء الأعمدة' : 'صلاحيات الأعمدة'}</button>}
                 <button className={`button button-small ${user.isActive ? 'button-outline' : 'button-primary'}`} disabled={pendingId === user.userId || user.role === 'system_admin' || user.userId === profile?.userId} onClick={() => void toggleActive(user)}>{pendingId === user.userId ? '...' : user.isActive ? 'تعطيل' : 'تفعيل'}</button>
                 {user.isActive && <button className="button button-small button-outline" title="إنهاء كل جلسات الحساب" disabled={pendingId === user.userId} onClick={() => void signOutUser(user)}><LogOut size={14} /> خروج الأجهزة</button>}
@@ -835,7 +881,7 @@ export function SettingsPage() {
   }
   return (
     <div className="page-stack">
-      <PageHeading eyebrow="إعدادات التشغيل" title="المصدر والأمان" description="حالة الربط كما يراها الخادم. لا تظهر مفاتيح أو رموز في هذه الشاشة." action={<button className="button button-outline" onClick={refresh}><RefreshCw size={16} /> تحديث الحالة</button>} />
+      <PageHeading eyebrow="إعدادات التشغيل" title="المصدر والأمان" description="حالة الربط كما يراها الخادم. لا تظهر مفاتيح أو رموز في هذه الشاشة." action={<button className="button button-outline" onClick={() => refresh()}><RefreshCw size={16} /> تحديث الحالة</button>} />
       {loading ? <Panel><LoadingState label="جاري قراءة حالة الإعدادات" /></Panel> : error && error.status !== 503 ? <Notice title="تعذر قراءة الإعدادات" tone="danger">{error.message}</Notice> : null}
       {error && <ServiceUnavailable error={error} subject="إعدادات التشغيل" />}
       <div className="settings-grid">
@@ -891,6 +937,7 @@ function auditLabel(value: string) {
     followup_updated: 'تحديث متابعة', write_queued: 'إضافة تحديث معلّق', write_succeeded: 'نجاح كتابة',
     write_failed: 'فشل كتابة', write_conflict: 'تعارض كتابة', sync_started: 'بدء مزامنة', sync_succeeded: 'نجاح مزامنة',
     sync_failed: 'فشل مزامنة', notification_created: 'إنشاء تنبيه', setting_changed: 'تغيير إعداد', other: 'عملية أخرى',
+    note_added: 'إضافة ملاحظة', note_deleted: 'حذف ملاحظة', priority_changed: 'تغيير أولوية', login_alert: 'دخول جديد', signout_all: 'خروج من كل الأجهزة', notifications_archived: 'أرشفة إشعارات قديمة', password_change_completed: 'تغيير كلمة المرور',
   };
   return labels[value] || value;
 }

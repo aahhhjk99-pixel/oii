@@ -22,6 +22,7 @@ export interface AuthProfile {
   role: SystemRole;
   isActive: boolean;
   mustChangePassword: boolean;
+  telegramChatId?: string | null;
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -56,7 +57,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     if (error || !data.user) return res.status(401).json({ error: { code: 'invalid_session', message: 'انتهت الجلسة. سجّل الدخول من جديد.' } });
     const profileQuery = (client: ReturnType<typeof getAdminClient>) => client
       .from('app_users')
-      .select('user_id,full_name,email,role,is_active,must_change_password')
+      .select('user_id,full_name,email,role,is_active,must_change_password,telegram_chat_id')
       .eq('user_id', data.user!.id)
       .maybeSingle();
     let { data: row, error: profileError } = await profileQuery(getAdminClient());

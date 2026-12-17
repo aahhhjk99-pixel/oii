@@ -466,6 +466,8 @@ export function ReviewDetailPage() {
             </form>
           </Panel>
 
+          <ActivityPanel ticketNumber={review.ticketNumber} token={session?.access_token} />
+
           <NotesPanel ticketNumber={review.ticketNumber} token={session?.access_token} canDeleteAll={['system_admin', 'quality_manager'].includes(profile?.role || '')} onAdded={() => setSuccess('تمت إضافة الملاحظة الداخلية.')} />
 
           <Panel title="إسناد التذكرة" subtitle="من المسؤول عن هذه المتابعة؟">
@@ -535,6 +537,29 @@ export function ReviewDetailPage() {
         </aside>
       </div>
     </div>
+  );
+}
+
+interface ActivityItem { id: string; type: string; actorName: string; columns: string[]; outcome: string; at: string; }
+const ACTIVITY_LABELS: Record<string, string> = { call_logged: 'تسجيل محاولة اتصال', assignment_changed: 'إسناد أو إلغاء إسناد', followup_updated: 'تحديث حقول المتابعة', note_added: 'إضافة ملاحظة داخلية', note_deleted: 'حذف ملاحظة داخلية', priority_changed: 'تغيير الأولوية', write_queued: 'تحديث بانتظار الإرسال', write_succeeded: 'نجاح الكتابة إلى الشيت', write_failed: 'فشل الكتابة إلى الشيت', write_conflict: 'تعارض في الكتابة', other: 'عملية أخرى' };
+
+function ActivityPanel({ ticketNumber, token }: { ticketNumber: string; token?: string }) {
+  const [items, setItems] = useState<ActivityItem[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let alive = true;
+    void apiFetch<{ items: ActivityItem[] }>(`/api/reviews/${encodeURIComponent(ticketNumber)}/activity`, token)
+      .then((result) => { if (alive) setItems(result.items); })
+      .catch(() => { if (alive) setError('تعذر تحميل سجل النشاط.'); });
+    return () => { alive = false; };
+  }, [ticketNumber, token]);
+  return (
+    <Panel title="سجل نشاط التذكرة" subtitle="كل تغيير سجّله الفريق على هذه التذكرة.">
+      {error && <Notice title="سجل النشاط" tone="warning">{error}</Notice>}
+      {items === null ? <LoadingState label="جاري تحميل السجل" /> : items.length ? (
+        <div className="notes-list">{items.map((item) => <div className="note-item" key={item.id}><p>{ACTIVITY_LABELS[item.type] || 'عملية'}{item.columns.length ? ` (${item.columns.join('، ')})` : ''}</p><small><span>{item.actorName} · {formatArabicDate(item.at, true)}</span>{item.outcome === 'failure' || item.outcome === 'conflict' ? <span>{item.outcome === 'conflict' ? 'تعارض' : 'فشل'}</span> : null}</small></div>)}</div>
+      ) : <p className="form-microcopy">ما فيش نشاط مسجّل على هذه التذكرة بعد.</p>}
+    </Panel>
   );
 }
 

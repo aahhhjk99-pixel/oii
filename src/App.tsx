@@ -12,6 +12,7 @@ const ReviewsPage = lazy(() => import('./pages/ReviewsPage').then((module) => ({
 const ReviewDetailPage = lazy(() => import('./pages/ReviewDetailPage').then((module) => ({ default: module.ReviewDetailPage })));
 const AlertsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.AlertsPage })));
 const AuditPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.AuditPage })));
+const PreferencesPage = lazy(() => import('./pages/PreferencesPage').then((module) => ({ default: module.PreferencesPage })));
 const PerformancePage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.PerformancePage })));
 const CallsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.CallsPage })));
 const ReportsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.ReportsPage })));
@@ -247,6 +248,7 @@ export function App() {
             <Route path="alerts" element={<AlertsPage />} />
             <Route path="reports" element={<ReportsPage />} />
             <Route path="calls" element={<CallsPage />} />
+            <Route path="preferences" element={<PreferencesPage />} />
             <Route path="performance" element={<Guarded roles={['system_admin', 'company_manager', 'quality_manager', 'review_agent']}><PerformancePage /></Guarded>} />
             <Route path="audit" element={<Guarded roles={['system_admin']}><AuditPage /></Guarded>} />
             <Route path="users" element={<Guarded roles={['system_admin']}><UsersPage /></Guarded>} />

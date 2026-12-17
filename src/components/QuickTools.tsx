@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Copy, Phone, Save } from 'lucide-react';
+import { Copy, MessageCircle, Phone, Save } from 'lucide-react';
 
 function normalizePhone(value: string) {
   return value.replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
@@ -25,6 +25,7 @@ export function QuickCall({ ticketNumber, label = 'اتصال سريع' }: { tic
   return clean ? (
     <span className="queue-actions-row">
       <a className="button button-small button-primary" href={`tel:${clean}`}><Phone size={14} /> {label}</a>
+      <a className="button button-small button-outline" href={`https://wa.me/${clean.replace(/^\+/, '').replace(/^00/, '')}`} target="_blank" rel="noreferrer" aria-label="محادثة واتساب"><MessageCircle size={14} /> واتساب</a>
       <button type="button" className="button button-small button-outline" onClick={() => setEditing(true)} aria-label="تغيير الرقم" dir="ltr">{clean}</button>
     </span>
   ) : (

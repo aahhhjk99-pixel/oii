@@ -1,5 +1,6 @@
 import type { SystemRole } from '../src/domain/types';
 import { getAdminClient } from './db';
+import { sendTelegramMany, telegramConfigured } from './telegram';
 
 export type NotificationSeverity = 'info' | 'success' | 'warning' | 'danger';
 
@@ -86,6 +87,28 @@ export async function deliverNotifications(drafts: NotificationDraft[]): Promise
     }
   }
   if (!rows.length) return 0;
+
+  // Per-user preferences: mute chosen types (manual admin messages can also be muted) and Telegram opt-out.
+  const recipients = [...new Set(rows.map((row) => row.recipient_user_id))];
+  const [{ data: prefs }, { data: users }] = await Promise.all([
+    admin.from('user_notification_prefs').select('user_id,muted_types,telegram_enabled').in('user_id', recipients).limit(1000),
+    admin.from('app_users').select('user_id,telegram_chat_id').in('user_id', recipients).limit(1000),
+  ]).catch(() => [{ data: [] }, { data: [] }] as Array<{ data: Array<Record<string, unknown>> | null }>);
+  const prefsByUser = new Map((prefs || []).map((row) => [row.user_id as string, row]));
+  const chatByUser = new Map((users || []).map((row) => [row.user_id as string, row.telegram_chat_id as string | null]));
+  const kept = rows.filter((row) => {
+    const pref = prefsByUser.get(row.recipient_user_id);
+    const muted = (pref?.muted_types as string[] | undefined) || [];
+    return !muted.includes(row.notification_type);
+  });
+  if (!kept.length) return 0;
+  if (telegramConfigured()) {
+    const messages = kept
+      .filter((row) => chatByUser.get(row.recipient_user_id) && prefsByUser.get(row.recipient_user_id)?.telegram_enabled !== false)
+      .map((row) => ({ chatId: chatByUser.get(row.recipient_user_id) as string, text: `${row.title}\n${row.message}${row.ticket_number ? `\nالتذكرة: ${row.ticket_number}` : ''}` }));
+    if (messages.length) void sendTelegramMany(messages).catch(() => undefined);
+  }
+  rows.splice(0, rows.length, ...kept);
 
   let pending = rows;
   const keyed = rows.filter((row) => row.dedupe_key);

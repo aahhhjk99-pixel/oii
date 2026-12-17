@@ -38,6 +38,7 @@ const routeChunkLoaders: Record<string, () => Promise<unknown>> = {
   '/calls': () => import('../pages/OperationalPages'),
   '/performance': () => import('../pages/OperationalPages'),
   '/audit': () => import('../pages/OperationalPages'),
+  '/preferences': () => import('../pages/PreferencesPage'),
   '/users': () => import('../pages/OperationalPages'),
   '/settings': () => import('../pages/OperationalPages'),
 };
@@ -58,6 +59,7 @@ const navigation = [
   { to: '/reports', label: 'التقارير', icon: BarChart3, roles: null },
   { to: '/calls', label: 'الاتصالات', icon: Phone, roles: ['system_admin', 'company_manager', 'quality_manager', 'review_agent'] },
   { to: '/performance', label: 'أداء الفريق', icon: Activity, roles: ['system_admin', 'company_manager', 'quality_manager', 'review_agent'] },
+  { to: '/preferences', label: 'تفضيلات الإشعارات', icon: Bell, roles: null },
   { to: '/audit', label: 'سجل التدقيق', icon: ShieldCheck, roles: ['system_admin'] },
   { to: '/users', label: 'إدارة الحسابات', icon: Users, roles: ['system_admin'] },
   { to: '/settings', label: 'الإعدادات', icon: Settings, roles: ['system_admin'] },
@@ -65,7 +67,7 @@ const navigation = [
 
 const pageTitles: Array<[string, string]> = [
   ['/reviews/', 'تفاصيل التقييم'], ['/reviews', 'التقييمات'], ['/calls', 'الاتصالات ومحاولات المتابعة'], ['/alerts', 'الإشعارات'],
-  ['/reports', 'التقارير'], ['/performance', 'لوحة الأداء'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'],
+  ['/reports', 'التقارير'], ['/performance', 'لوحة الأداء'], ['/preferences', 'تفضيلات الإشعارات'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'],
   ['/users', 'إدارة الحسابات'], ['/settings', 'الإعدادات'], ['/', 'لوحة التحكم'],
 ];
 

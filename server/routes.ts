@@ -36,7 +36,8 @@ const createUserSchema = z.object({
 const updateUserSchema = z.object({
   role: z.enum(['company_manager', 'quality_manager', 'review_agent', 'viewer']).optional(),
   isActive: z.boolean().optional(),
-}).refine((value) => value.role !== undefined || value.isActive !== undefined);
+  telegramChatId: z.union([z.string().trim().regex(/^-?\d{5,20}$/), z.null()]).optional(),
+}).refine((value) => value.role !== undefined || value.isActive !== undefined || value.telegramChatId !== undefined);
 const bootstrapSchema = z.object({
   fullName: z.string().trim().min(1).max(160),
   email: z.string().trim().email().max(320),
@@ -592,7 +593,28 @@ apiRouter.get('/reviews', requireRoles(...roles), async (req, res) => {
     const activeFilters = exactFilters
       .map(([key, pick]) => [listFilter(key), pick] as const)
       .filter(([value]) => value !== '');
+    const priorityFilter = listFilter('priority');
+    const dateFrom = listFilter('from');
+    const dateTo = listFilter('to');
+    let priorityByTicket = new Map<string, string>();
+    if (priorityFilter) {
+      try {
+        const { data } = await getAdminClient().from('ticket_priorities').select('ticket_number,priority').limit(20000);
+        priorityByTicket = new Map((data || []).map((row) => [String(row.ticket_number), String(row.priority)]));
+      } catch { /* filter unavailable: treat as no priorities set */ }
+    }
     const filtered = dataset.records.filter((review) => {
+      if (priorityFilter) {
+        const manual = priorityByTicket.get(review.ticketNumber) || null;
+        const effective = manual || suggestPriority(review);
+        if (priorityFilter === 'none' ? effective !== null : effective !== priorityFilter) return false;
+      }
+      if (dateFrom || dateTo) {
+        const day = (review.closedAt || '').slice(0, 10);
+        if (!day) return false;
+        if (dateFrom && day < dateFrom) return false;
+        if (dateTo && day > dateTo) return false;
+      }
       if (selectedStatus === 'متأخر' && review.slaState !== 'overdue') return false;
       if (selectedStatus && selectedStatus !== 'متأخر'
         && review.followupStatus !== selectedStatus && review.operationalStatus !== selectedStatus) return false;
@@ -1689,7 +1711,7 @@ apiRouter.post('/reviews/:ticketNumber/notes', requireRoles(...roles), async (re
         }
       } catch { /* best effort */ }
     })();
-    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'system', outcome: 'info' });
+    await addAudit({ actorUserId: auth.userId, eventType: 'note_added', subjectType: 'review', ticketNumber, outcome: 'info' });
     return res.json({ note: { ...note, author_name: auth.profile.fullName } });
   } catch {
     return sendError(res, 503, 'note_insert_failed', 'تعذر حفظ الملاحظة.');
@@ -1700,12 +1722,12 @@ apiRouter.delete('/notes/:id', requireRoles('system_admin', 'company_manager', '
   try {
     const auth = authOf(req);
     const admin = getAdminClient();
-    const { data: note } = await admin.from('ticket_notes').select('note_id,created_by').eq('note_id', req.params.id).maybeSingle();
+    const { data: note } = await admin.from('ticket_notes').select('note_id,created_by,ticket_number').eq('note_id', req.params.id).maybeSingle();
     if (!note) return sendError(res, 404, 'note_not_found', 'الملاحظة غير موجودة.');
     if (auth.profile.role !== 'system_admin' && note.created_by !== auth.userId) return sendError(res, 403, 'forbidden', 'يمكنك حذف ملاحظاتك فقط.');
     const { error } = await admin.from('ticket_notes').delete().eq('note_id', note.note_id);
     if (error) return sendError(res, 503, 'note_delete_failed', 'تعذر حذف الملاحظة.');
-    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'system', outcome: 'info' });
+    await addAudit({ actorUserId: auth.userId, eventType: 'note_deleted', subjectType: 'review', ticketNumber: String((note as { ticket_number?: string }).ticket_number || ''), outcome: 'info' });
     return res.json({ ok: true });
   } catch {
     return sendError(res, 503, 'note_delete_failed', 'تعذر حذف الملاحظة.');
@@ -1742,7 +1764,7 @@ apiRouter.post('/reviews/:ticketNumber/priority', requireRoles(...roles), async 
         }]).catch(() => undefined);
       }
     }
-    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'system', outcome: 'info' });
+    await addAudit({ actorUserId: auth.userId, eventType: 'priority_changed', subjectType: 'review', ticketNumber, outcome: 'info' });
     return res.json({ ok: true, priority: parsed.data.priority });
   } catch {
     return sendError(res, 503, 'priority_failed', 'تعذر حفظ الأولوية.');
@@ -1889,6 +1911,116 @@ apiRouter.get('/performance', requireRoles('system_admin', 'company_manager', 'q
   }
 });
 
+/* ---------------------------------------------------------------- *
+ * Activity feed, notification prefs, quality report, archive, telegram
+ * ---------------------------------------------------------------- */
+apiRouter.get('/reviews/:ticketNumber/activity', requireRoles(...roles), async (req, res) => {
+  try {
+    const ticketNumber = String(req.params.ticketNumber || '').trim();
+    if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+    const admin = getAdminClient();
+    const { data, error } = await admin.from('audit_events')
+      .select('audit_event_id,event_type,actor_user_id,changed_columns,outcome,created_at')
+      .eq('ticket_number', ticketNumber).order('created_at', { ascending: false }).limit(50);
+    if (error) return sendError(res, 503, 'activity_unavailable', 'تعذر تحميل سجل النشاط.');
+    const actorIds = (data || []).map((row) => row.actor_user_id).filter(Boolean) as string[];
+    const names = actorIds.length ? new Map(((await admin.from('app_users').select('user_id,full_name').in('user_id', [...new Set(actorIds)]).limit(500)).data || []).map((row) => [row.user_id as string, row.full_name as string])) : new Map();
+    return res.json({ items: (data || []).map((row) => ({
+      id: row.audit_event_id, type: row.event_type, actorName: names.get(row.actor_user_id as string) || 'النظام',
+      columns: row.changed_columns || [], outcome: row.outcome, at: row.created_at,
+    })) });
+  } catch {
+    return sendError(res, 503, 'activity_unavailable', 'تعذر تحميل سجل النشاط.');
+  }
+});
+
+apiRouter.get('/me/notification-prefs', requireRoles(...roles), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const { data } = await getAdminClient().from('user_notification_prefs').select('muted_types,telegram_enabled').eq('user_id', auth.userId).maybeSingle();
+    return res.json({
+      mutedTypes: (data?.muted_types as string[] | undefined) || [],
+      telegramEnabled: data?.telegram_enabled ?? true,
+      telegramLinked: Boolean(auth.profile.telegramChatId),
+      telegramConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+    });
+  } catch {
+    return sendError(res, 503, 'prefs_unavailable', 'تعذر تحميل تفضيلات الإشعارات.');
+  }
+});
+
+const prefsSchema = z.object({ mutedTypes: z.array(z.string().min(1).max(60)).max(40), telegramEnabled: z.boolean() }).strict();
+apiRouter.put('/me/notification-prefs', requireRoles(...roles), async (req, res) => {
+  const parsed = prefsSchema.safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_prefs', 'التفضيلات غير صالحة.');
+  try {
+    const auth = authOf(req);
+    const { error } = await getAdminClient().from('user_notification_prefs').upsert({
+      user_id: auth.userId, muted_types: [...new Set(parsed.data.mutedTypes)], telegram_enabled: parsed.data.telegramEnabled, updated_at: new Date().toISOString(),
+    }, { onConflict: 'user_id' });
+    if (error) return sendError(res, 503, 'prefs_failed', 'تعذر حفظ التفضيلات.');
+    return res.json({ ok: true, message: 'تم حفظ تفضيلات الإشعارات.' });
+  } catch {
+    return sendError(res, 503, 'prefs_failed', 'تعذر حفظ التفضيلات.');
+  }
+});
+
+apiRouter.get('/quality', requireRoles('system_admin', 'company_manager', 'quality_manager', 'review_agent'), async (_req, res) => {
+  try {
+    const dataset = await readReviewsFromAppsScript();
+    const attempts = await readAllRows('call_attempts', 'ticket_number,attempt_number,attempted_at,outcome');
+    const firstAttempt = new Map<string, { at: number; answered: boolean }>();
+    for (const row of attempts) {
+      if (Number(row.attempt_number) !== 1) continue;
+      const at = Date.parse(String(row.attempted_at));
+      if (Number.isFinite(at)) firstAttempt.set(String(row.ticket_number), { at, answered: row.outcome === 'answered' });
+    }
+    const stores = new Map<string, { store: string; total: number; open: number; overdue: number; contacted: number; responseMs: number[]; reasons: Map<string, number>; parties: Map<string, number> }>();
+    for (const review of dataset.records) {
+      const key = review.store || 'غير محدد';
+      const entry = stores.get(key) || { store: key, total: 0, open: 0, overdue: 0, contacted: 0, responseMs: [] as number[], reasons: new Map<string, number>(), parties: new Map<string, number>() };
+      entry.total += 1;
+      if (review.followupStatus !== 'مغلق') { entry.open += 1; if (review.slaState === 'overdue') entry.overdue += 1; }
+      const first = firstAttempt.get(review.ticketNumber);
+      if (first) { entry.contacted += 1; const closed = review.closedAt ? Date.parse(review.closedAt) : Number.NaN; if (Number.isFinite(closed) && first.at >= closed) entry.responseMs.push(first.at - closed); }
+      if (review.dissatisfactionReason) entry.reasons.set(review.dissatisfactionReason, (entry.reasons.get(review.dissatisfactionReason) || 0) + 1);
+      if (review.responsibleParty) entry.parties.set(review.responsibleParty, (entry.parties.get(review.responsibleParty) || 0) + 1);
+      stores.set(key, entry);
+    }
+    const top = (map: Map<string, number>) => [...map.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+    const rows = [...stores.values()].map((entry) => ({
+      store: entry.store, total: entry.total, open: entry.open, overdue: entry.overdue,
+      contactRate: entry.total ? Math.round((entry.contacted / entry.total) * 100) : null,
+      avgFirstResponseHours: entry.responseMs.length ? Math.round((entry.responseMs.reduce((a, b) => a + b, 0) / entry.responseMs.length) / 360000) / 10 : null,
+      topReason: top(entry.reasons), topParty: top(entry.parties),
+    })).sort((a, b) => b.overdue - a.overdue || b.total - a.total);
+    const totalOverdue = rows.reduce((sum, row) => sum + row.overdue, 0);
+    return res.json({
+      items: rows.slice(0, 60),
+      summary: {
+        stores: rows.length,
+        overdue: totalOverdue,
+        avgFirstResponseHours: (() => {
+          const all = rows.map((row) => row.avgFirstResponseHours).filter((value): value is number => value !== null);
+          return all.length ? Math.round((all.reduce((a, b) => a + b, 0) / all.length) * 10) / 10 : null;
+        })(),
+      },
+    });
+  } catch {
+    return sendError(res, 503, 'quality_unavailable', 'تعذر تحميل تقرير الجودة.');
+  }
+});
+
+apiRouter.post('/me/test-telegram', requireRoles(...roles), async (req, res) => {
+  const auth = authOf(req);
+  if (!(process.env.TELEGRAM_BOT_TOKEN || '').trim()) return sendError(res, 400, 'telegram_not_configured', 'تيليجرام غير مهيأ على الخادم بعد. أضف رمز البوت أولاً.');
+  if (!auth.profile.telegramChatId) return sendError(res, 400, 'telegram_not_linked', 'لم يرتبط حسابك بتيليجرام بعد. اطلب من مدير النظام إضافة معرّف الدردشة.');
+  const { sendTelegram } = await import('./telegram');
+  const ok = await sendTelegram(auth.profile.telegramChatId, 'اختبار من منظومة النورس: وصلتك الإشعارات بنجاح.');
+  if (!ok) return sendError(res, 502, 'telegram_send_failed', 'تعذر إرسال الرسالة. تحقق من رمز البوت ومعرّف الدردشة.');
+  return res.json({ ok: true, message: 'تم إرسال رسالة الاختبار إلى تيليجرام.' });
+});
+
 let sweepRunning = false;
 let sweepRetryPending = 0;
 
@@ -1902,6 +2034,39 @@ async function readAllRows(table: string, columns: string, pageSize = 1000): Pro
     if (!data || data.length < pageSize) break;
   }
   return rows;
+}
+
+/** Deletes read notifications older than 90 days (keeps the table small and queries fast). Runs at most once per day. */
+let archiveRunning = false;
+export async function runNotificationArchive(): Promise<number> {
+  if (archiveRunning) return 0;
+  archiveRunning = true;
+  try {
+    const admin = getAdminClient();
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Tripoli' }).format(new Date());
+    const { data: state } = await admin.from('sync_state').select('last_success_at').eq('state_key', 'notification_archive').maybeSingle().then((r) => r, () => ({ data: null }));
+    const lastDay = state?.last_success_at ? new Date(state.last_success_at as string).toISOString().slice(0, 10) : null;
+    if (lastDay === today) return 0;
+    const cutoff = new Date(Date.now() - 90 * 24 * 3_600_000).toISOString();
+    let deleted = 0;
+    for (let pass = 0; pass < 20; pass += 1) {
+      const { data, error } = await admin.from('notifications').select('notification_id')
+        .not('read_at', 'is', null).lt('created_at', cutoff).limit(500);
+      if (error || !data?.length) break;
+      const ids = data.map((row) => row.notification_id as string);
+      const { error: deleteError } = await admin.from('notifications').delete().in('notification_id', ids);
+      if (deleteError) break;
+      deleted += ids.length;
+      if (ids.length < 500) break;
+    }
+    await admin.from('sync_state').upsert({ state_key: 'notification_archive', last_success_at: new Date().toISOString(), last_attempt_at: new Date().toISOString(), status: 'success' }, { onConflict: 'state_key' }).then(() => undefined, () => undefined);
+    if (deleted) void addAudit({ eventType: 'notifications_archived', subjectType: 'system', outcome: 'info' }).catch(() => undefined);
+    return deleted;
+  } catch {
+    return 0;
+  } finally {
+    archiveRunning = false;
+  }
 }
 
 export async function runNotificationSweep(): Promise<void> {
@@ -2092,14 +2257,14 @@ apiRouter.get('/audit', requireRoles('system_admin'), async (req, res) => {
 apiRouter.get('/users', requireRoles('system_admin'), async (_req, res) => {
   try {
     const { data, error } = await getAdminClient().from('app_users')
-      .select('user_id,full_name,email,role,is_active,must_change_password,created_at,updated_at')
+      .select('user_id,full_name,email,role,is_active,must_change_password,created_at,updated_at,telegram_chat_id')
       .order('created_at', { ascending: false }).limit(100);
     if (error) return sendError(res, 503, 'users_unavailable', 'تعذر تحميل الحسابات.');
     return res.json({ items: (data || []).map((row) => ({
       userId: row.user_id, fullName: row.full_name, email: row.email, role: row.role,
       isActive: row.is_active, mustChangePassword: row.must_change_password,
-      createdAt: row.created_at, updatedAt: row.updated_at,
-    })) });
+      createdAt: row.created_at, updatedAt: row.updated_at, telegramChatId: row.telegram_chat_id || null,
+    })), telegramConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()) });
   } catch {
     return sendError(res, 503, 'users_unavailable', 'قاعدة الحسابات غير متاحة.');
   }
@@ -2225,6 +2390,7 @@ apiRouter.patch('/users/:id', requireRoles('system_admin'), async (req, res) => 
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (parsed.data.role !== undefined) patch.role = parsed.data.role;
     if (parsed.data.isActive !== undefined) patch.is_active = parsed.data.isActive;
+    if (parsed.data.telegramChatId !== undefined) patch.telegram_chat_id = parsed.data.telegramChatId;
     const { error } = await admin.from('app_users').update(patch).eq('user_id', req.params.id);
     if (error) return sendError(res, 503, 'user_update_failed', 'تعذر حفظ التغيير.');
     const changedColumns: string[] = [];
