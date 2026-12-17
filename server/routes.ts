@@ -22,6 +22,8 @@ import {
 import { getAdminClient, ServiceConfigurationError } from './db';
 import { readAppsScriptReviewPayload, SheetsBridgeError, writeAppsScriptCells } from './apps-script-bridge';
 import { parseReviewSheetPayload, ReviewSheetError, type ReviewDataset } from './review-reader';
+import { connectionStatusFor, MAX_CALL_ATTEMPTS, requiresCallback } from '../src/domain/calls';
+import { activeAccounts, deliverNotifications, recipientsForRoles, type NotificationDraft } from './notifications';
 
 export const apiRouter = Router();
 const roles: SystemRole[] = ['system_admin', 'company_manager', 'quality_manager', 'review_agent', 'viewer'];
@@ -633,14 +635,37 @@ apiRouter.get('/reviews/:ticketNumber', requireRoles(...roles), async (req, res)
       editableColumns: access.columns,
       formulaColumns,
       permissionsAvailable: access.available,
-      calls: [],
-      callsAvailable: false,
+      ...(await callContextFor(auth.userId, review.ticketNumber)),
       duplicateTicket: false,
     });
   } catch (error) {
     return sendSheetReadError(res, error);
   }
 });
+
+async function callContextFor(userId: string, ticketNumber: string) {
+  try {
+    const admin = getAdminClient();
+    const [{ data: calls, error }, { data: assignment }] = await Promise.all([
+      admin.from('call_attempts')
+        .select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by')
+        .eq('ticket_number', ticketNumber).order('attempt_number').limit(3),
+      admin.from('review_assignments').select('assigned_to,updated_at').eq('ticket_number', ticketNumber).maybeSingle(),
+    ]);
+    if (error) return { calls: [], callsAvailable: false, assignment: null };
+    const names = await userNames([...(calls || []).map((row) => row.performed_by), assignment?.assigned_to]);
+    const list = (calls || []).map((row) => ({ ...row, performed_by_name: names.get(row.performed_by) || 'موظف' }));
+    return {
+      calls: list,
+      callsAvailable: true,
+      attemptsUsed: list.length,
+      answered: list.some((row) => row.outcome === 'answered'),
+      assignment: assignment ? { userId: assignment.assigned_to, name: names.get(assignment.assigned_to) || 'حساب', isMe: assignment.assigned_to === userId } : null,
+    };
+  } catch {
+    return { calls: [], callsAvailable: false, assignment: null };
+  }
+}
 
 apiRouter.post('/reviews/:ticketNumber/updates', requireRoles('system_admin', 'review_agent', 'quality_manager'), async (req, res) => {
   const parsed = followupUpdateSchema.safeParse(req.body);
@@ -1145,57 +1170,481 @@ apiRouter.post('/sync', requireRoles('system_admin'), async (_req, res) => {
   }
 });
 
-apiRouter.get('/alerts', async (req, res) => {
+/* ---------------------------------------------------------------- *
+ * Notifications and call attempts
+ * ---------------------------------------------------------------- */
+const alertScope = (userId: string, role: SystemRole) =>
+  `recipient_user_id.eq.${userId},and(recipient_user_id.is.null,target_role.eq.${role})`;
+
+const sendAlertSchema = z.object({
+  audience: z.enum(['all', 'role', 'user']),
+  role: z.enum(['system_admin', 'company_manager', 'quality_manager', 'review_agent', 'viewer']).optional(),
+  recipientUserId: z.string().uuid().optional(),
+  title: z.string().trim().min(1).max(120),
+  message: z.string().trim().min(1).max(1000),
+  severity: z.enum(['info', 'success', 'warning', 'danger']).default('info'),
+  ticketNumber: z.string().trim().max(128).optional(),
+}).strict();
+
+async function userNames(ids: Array<string | null | undefined>): Promise<Map<string, string>> {
+  const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+  const names = new Map<string, string>();
+  if (!unique.length) return names;
+  const { data } = await getAdminClient().from('app_users').select('user_id,full_name').in('user_id', unique).limit(500);
+  for (const user of data || []) names.set(user.user_id as string, user.full_name as string);
+  return names;
+}
+
+apiRouter.get('/alerts', requireRoles(...roles), async (req, res) => {
   try {
     const auth = authOf(req);
-    const admin = getAdminClient();
-    let query = admin.from('notifications').select('notification_id,notification_type,ticket_number,target_role,recipient_user_id,created_at,read_at').order('created_at', { ascending: false }).limit(100);
-    query = query.or(`target_role.eq.${auth.profile.role},recipient_user_id.eq.${auth.userId}`);
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
+    let query = getAdminClient().from('notifications')
+      .select('notification_id,notification_type,title,message,severity,is_manual,ticket_number,target_role,recipient_user_id,created_by,created_at,read_at')
+      .or(alertScope(auth.userId, auth.profile.role))
+      .order('created_at', { ascending: false }).limit(limit);
+    if (req.query.unread === '1') query = query.is('read_at', null);
     const { data, error } = await query;
-    if (error) return sendError(res, 503, 'alerts_unavailable', 'تعذر تحميل التنبيهات.');
-    return res.json({ items: data || [] });
+    if (error) return sendError(res, 503, 'alerts_unavailable', 'تعذر تحميل الإشعارات.');
+    const names = await userNames((data || []).map((row) => row.created_by));
+    return res.json({ items: (data || []).map((row) => ({ ...row, created_by_name: names.get(row.created_by as string) || null })) });
   } catch {
-    return sendError(res, 503, 'alerts_unavailable', 'قاعدة التنبيهات غير متاحة.');
+    return sendError(res, 503, 'alerts_unavailable', 'قاعدة الإشعارات غير متاحة.');
   }
 });
 
-apiRouter.patch('/alerts/:id/read', async (req, res) => {
+apiRouter.get('/alerts/unread', requireRoles(...roles), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const { count, error } = await getAdminClient().from('notifications')
+      .select('notification_id', { count: 'exact', head: true })
+      .or(alertScope(auth.userId, auth.profile.role)).is('read_at', null).limit(1);
+    if (error) return sendError(res, 503, 'alerts_unavailable', 'تعذر حساب الإشعارات غير المقروءة.');
+    return res.json({ count: count || 0 });
+  } catch {
+    return sendError(res, 503, 'alerts_unavailable', 'قاعدة الإشعارات غير متاحة.');
+  }
+});
+
+apiRouter.post('/alerts/read-all', requireRoles(...roles), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const { data, error } = await getAdminClient().from('notifications').update({ read_at: new Date().toISOString() })
+      .or(alertScope(auth.userId, auth.profile.role)).is('read_at', null).select('notification_id').limit(500);
+    if (error) return sendError(res, 503, 'alert_update_failed', 'تعذر تحديث الإشعارات.');
+    return res.json({ ok: true, count: (data || []).length });
+  } catch {
+    return sendError(res, 503, 'alert_update_failed', 'تعذر تحديث الإشعارات.');
+  }
+});
+
+apiRouter.patch('/alerts/:id/read', requireRoles(...roles), async (req, res) => {
   try {
     const auth = authOf(req);
     const admin = getAdminClient();
     const { data: item, error: readError } = await admin.from('notifications')
-      .select('notification_id,target_role,recipient_user_id')
-      .eq('notification_id', req.params.id)
-      .maybeSingle();
-    if (readError || !item) return sendError(res, 404, 'alert_not_found', 'التنبيه غير موجود.');
-    if (item.recipient_user_id !== auth.userId && item.target_role !== auth.profile.role) return sendError(res, 403, 'forbidden', 'ليس لديك صلاحية لهذا التنبيه.');
+      .select('notification_id,target_role,recipient_user_id,read_at')
+      .eq('notification_id', req.params.id).maybeSingle();
+    if (readError || !item) return sendError(res, 404, 'alert_not_found', 'الإشعار غير موجود.');
+    if (item.recipient_user_id !== auth.userId && !(item.recipient_user_id === null && item.target_role === auth.profile.role)) {
+      return sendError(res, 403, 'forbidden', 'ليس لديك صلاحية لهذا الإشعار.');
+    }
+    if (item.read_at) return res.json({ ok: true });
     const { error } = await admin.from('notifications').update({ read_at: new Date().toISOString() }).eq('notification_id', req.params.id);
-    if (error) return sendError(res, 503, 'alert_update_failed', 'تعذر تحديث التنبيه.');
+    if (error) return sendError(res, 503, 'alert_update_failed', 'تعذر تحديث الإشعار.');
     return res.json({ ok: true });
   } catch {
-    return sendError(res, 503, 'alert_update_failed', 'تعذر تحديث التنبيه.');
+    return sendError(res, 503, 'alert_update_failed', 'تعذر تحديث الإشعار.');
+  }
+});
+
+apiRouter.post('/alerts/send', requireRoles('system_admin', 'company_manager', 'quality_manager'), async (req, res) => {
+  const parsed = sendAlertSchema.safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_alert', 'اكتب عنواناً ونصاً صالحين للرسالة (حتى 120 و1000 حرف).');
+  const auth = authOf(req);
+  const input = parsed.data;
+  try {
+    const accounts = await activeAccounts();
+    let recipients: string[] = [];
+    if (input.audience === 'all') recipients = [...accounts.keys()];
+    else if (input.audience === 'role') {
+      if (!input.role) return sendError(res, 400, 'invalid_alert', 'حدد الدور المستهدف.');
+      recipients = recipientsForRoles(accounts, [input.role]);
+    } else {
+      if (!input.recipientUserId || !accounts.has(input.recipientUserId)) return sendError(res, 404, 'recipient_not_found', 'الحساب المستهدف غير موجود أو معطل.');
+      recipients = [input.recipientUserId];
+    }
+    if (!recipients.length) return sendError(res, 409, 'no_recipients', 'لا يوجد حساب نشط مطابق للاختيار.');
+    let ticketNumber: string | null = null;
+    if (input.ticketNumber) {
+      const dataset = await readReviewsFromAppsScript();
+      const resolution = resolveUniqueTicket(dataset.allRecords, input.ticketNumber);
+      if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'رقم التذكرة غير موجود أو غير فريد.');
+      ticketNumber = String(resolution.record.ticketNumber || '');
+      if (!ticketNumber) return sendError(res, 404, 'review_not_found', 'رقم التذكرة غير موجود.');
+      await ensureReviewReceipt(ticketNumber, new Date().toISOString());
+    }
+    const targetRole = input.audience === 'role' ? input.role || null : null;
+    const sent = await deliverNotifications([{
+      type: 'manual', title: input.title, message: input.message, severity: input.severity,
+      ticketNumber, recipients, targetRole, createdBy: auth.userId, isManual: true,
+    }]);
+    await addAudit({
+      actorUserId: auth.userId, eventType: 'notification_created', subjectType: 'system',
+      newValues: { type: 'manual', audience: input.audience, role: targetRole, recipients: recipients.length }, outcome: 'info',
+    });
+    return res.json({ sent, message: sent ? `تم إرسال الإشعار إلى ${sent} حساب.` : 'لم يُرسل إشعار جديد.' });
+  } catch {
+    return sendError(res, 503, 'alert_send_failed', 'تعذر إرسال الإشعار.');
+  }
+});
+
+apiRouter.get('/users/directory', requireRoles('system_admin', 'company_manager', 'quality_manager'), async (_req, res) => {
+  try {
+    const { data, error } = await getAdminClient().from('app_users')
+      .select('user_id,full_name,role,is_active').order('full_name').limit(500);
+    if (error) return sendError(res, 503, 'users_unavailable', 'تعذر تحميل الحسابات.');
+    return res.json({ items: (data || []).map((row) => ({ userId: row.user_id, fullName: row.full_name, role: row.role, isActive: row.is_active })) });
+  } catch {
+    return sendError(res, 503, 'users_unavailable', 'تعذر تحميل الحسابات.');
+  }
+});
+
+const callOutcomeValues = ['answered', 'no_answer', 'invalid_number', 'callback_requested'] as const;
+type CallOutcome = (typeof callOutcomeValues)[number];
+const callAttemptSchema = z.object({
+  requestId: z.string().uuid(),
+  outcome: z.enum(callOutcomeValues),
+  notes: z.string().max(1000).optional().default(''),
+  callbackAt: z.string().datetime({ offset: true }).nullable().optional(),
+  attemptedAt: z.string().datetime({ offset: true }).optional(),
+}).strict();
+
+
+apiRouter.post('/reviews/:ticketNumber/calls', requireRoles('system_admin', 'quality_manager', 'review_agent'), async (req, res) => {
+  const parsed = callAttemptSchema.safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_call_attempt', 'بيانات المحاولة غير مكتملة.');
+  const ticketNumber = String(req.params.ticketNumber || '').trim();
+  if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+  const input = parsed.data;
+  if (requiresCallback(input.outcome) && !input.callbackAt) {
+    return sendError(res, 400, 'callback_required', 'حدد موعد إعادة الاتصال مع نتيجة «لم يرد» أو «طلب الاتصال لاحقاً».');
+  }
+  const auth = authOf(req);
+  try {
+    const admin = getAdminClient();
+    const { data: prior, error: priorError } = await admin.from('call_attempts')
+      .select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by')
+      .eq('request_id', input.requestId).maybeSingle();
+    if (priorError) return sendError(res, 503, 'calls_unavailable', 'تعذر قراءة سجل الاتصالات.');
+    if (prior) {
+      if (prior.ticket_number !== ticketNumber || prior.performed_by !== auth.userId) return sendError(res, 409, 'request_id_reused', 'معرّف الطلب مستخدم لمحاولة أخرى.');
+      return res.json({ status: 'succeeded', attempt: prior, sheetUpdate: null, message: 'هذه المحاولة محفوظة مسبقاً.' });
+    }
+    const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
+    const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
+    if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر؛ لم نسجل المحاولة.');
+    const review = dataset.records.find((item) => item.ticketNumber === resolution.record.ticketNumber);
+    const displayValues = dataset.followupDisplayValuesByTicket.get(ticketNumber);
+    if (!review || !displayValues) return sendError(res, 409, 'write_baseline_unavailable', 'تعذر تحديد خلايا المتابعة؛ أعد المحاولة.');
+    if (review.followupStatus === 'مغلق') return sendError(res, 409, 'followup_closed', 'التذكرة مغلقة في الشيت؛ لا يُسجل عليها اتصال جديد.');
+    const { data: attempts, error: attemptsError } = await admin.from('call_attempts')
+      .select('attempt_number,outcome').eq('ticket_number', ticketNumber).order('attempt_number').limit(5);
+    if (attemptsError) return sendError(res, 503, 'calls_unavailable', 'تعذر قراءة سجل المحاولات.');
+    const list = attempts || [];
+    if (list.some((row) => row.outcome === 'answered')) return sendError(res, 409, 'already_answered', 'تم الرد على هذه التذكرة في محاولة سابقة.');
+    const attemptNumber = list.length + 1;
+    if (attemptNumber > MAX_CALL_ATTEMPTS) return sendError(res, 409, 'calls_exhausted', 'استنفدت التذكرة المحاولات الثلاث؛ أغلِق المتابعة أو راجعها مع مدير الجودة.');
+    const now = new Date().toISOString();
+    await ensureReviewReceipt(ticketNumber, now);
+    const { data: inserted, error: insertError } = await admin.from('call_attempts').insert({
+      ticket_number: ticketNumber,
+      attempt_number: attemptNumber,
+      outcome: input.outcome,
+      notes: input.notes?.trim() || null,
+      callback_at: input.callbackAt || null,
+      attempted_at: now,
+      performed_by: auth.userId,
+      request_id: input.requestId,
+    }).select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by').maybeSingle();
+    if (insertError || !inserted) {
+      if (insertError?.code === '23505') return sendError(res, 409, 'calls_conflict', 'سجّل زميل محاولة في نفس اللحظة؛ أعد التحميل ثم سجّل من جديد.');
+      return sendError(res, 503, 'call_insert_failed', 'تعذر حفظ المحاولة.');
+    }
+    const connectionStatus = connectionStatusFor(input.outcome, attemptNumber);
+    await addAudit({
+      actorUserId: auth.userId, eventType: 'call_logged', subjectType: 'review', ticketNumber,
+      changedColumns: ['K', 'L', 'U'],
+      oldValues: { attempt: attemptNumber - 1, connectionStatus: displayValues.L ?? '' },
+      newValues: { attempt: attemptNumber, outcome: input.outcome, connectionStatus }, outcome: 'success',
+    });
+    const sheetUpdate = {
+      changes: { contactedAt: now, connectionStatus, contactedBy: auth.profile.fullName },
+      expectedValues: { contactedAt: displayValues.K ?? '', connectionStatus: displayValues.L ?? '', contactedBy: displayValues.U ?? '' },
+    };
+    const suggestClose = input.outcome === 'no_answer' && attemptNumber === 3;
+    const attempt = { ...inserted, performed_by_name: auth.profile.fullName };
+    void (async () => {
+      try {
+        const accounts = await activeAccounts();
+        const { data: assignment } = await admin.from('review_assignments').select('assigned_to').eq('ticket_number', ticketNumber).maybeSingle();
+        const managers = recipientsForRoles(accounts, ['quality_manager', 'system_admin']);
+        const label = review.store ? `${review.store} · تذكرة ${ticketNumber}` : `تذكرة ${ticketNumber}`;
+        const drafts: NotificationDraft[] = [];
+        if (suggestClose) {
+          drafts.push({
+            type: 'call_exhausted', title: 'استنفدت التذكرة المحاولات الثلاث دون رد', severity: 'danger' as const,
+            message: `${label}: 3 محاولات بدون رد. حدّث حالة الاتصال إلى «لم يرد - 3 محاولات» وأغلِق المتابعة.`,
+            ticketNumber, recipients: managers, dedupeKey: `call_exhausted:${ticketNumber}`,
+          });
+        }
+        if (attemptNumber > 1) {
+          drafts.push({
+            type: 'call_update', title: `محاولة الاتصال رقم ${attemptNumber}`, severity: 'info' as const,
+            message: `${label}: سجّل ${auth.profile.fullName} المحاولة ${attemptNumber} من 3 (${connectionStatus}).`,
+            ticketNumber, recipients: managers.filter((id) => id !== auth.userId),
+            dedupeKey: `call_${attemptNumber}:${inserted.call_attempt_id}`,
+          });
+        }
+        if (assignment?.assigned_to && assignment.assigned_to !== auth.userId) {
+          drafts.push({
+            type: 'call_update', title: `تحديث على تذكرة مسندة إليك`, severity: 'info' as const,
+            message: `${label}: ${auth.profile.fullName} سجّل المحاولة ${attemptNumber} (${connectionStatus}).`,
+            ticketNumber, recipients: [assignment.assigned_to as string], dedupeKey: `call_assignee:${inserted.call_attempt_id}`,
+          });
+        }
+        if (drafts.length) await deliverNotifications(drafts);
+      } catch { /* notifications are best effort; the attempt is already stored */ }
+    })();
+    return res.json({
+      status: 'logged', attempt, sheetUpdate, suggestClose, attemptsUsed: attemptNumber,
+      message: suggestClose
+        ? 'سُجلت المحاولة الثالثة. حدّث حالة الاتصال إلى «لم يرد - 3 محاولات» وأغلِق المتابعة بعد استيفاء الشروط.'
+        : `سُجلت المحاولة ${attemptNumber} من 3.`,
+    });
+  } catch {
+    return sendError(res, 503, 'call_insert_failed', 'تعذر تسجيل المحاولة حالياً.');
+  }
+});
+
+apiRouter.get('/calls/queue', requireRoles(...roles), async (req, res) => {
+  try {
+    const auth = authOf(req);
+    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+    const dataset = await readReviewsFromAppsScript();
+    const open = dataset.records.filter((review) => review.followupStatus !== 'مغلق');
+    const tickets = open.map((review) => review.ticketNumber);
+    if (!tickets.length) return res.json({ items: [], attemptsHistory: [] });
+    const admin = getAdminClient();
+    const [{ data: attempts }, { data: assignments, error: assignmentError }] = await Promise.all([
+      admin.from('call_attempts')
+        .select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by')
+        .in('ticket_number', tickets).order('attempt_number').limit(2000),
+      admin.from('review_assignments').select('ticket_number,assigned_to,updated_at').in('ticket_number', tickets).limit(2000),
+    ]);
+    if (assignmentError) return sendError(res, 503, 'calls_unavailable', 'تعذر تحميل الإسنادات.');
+    const names = await userNames([
+      ...(attempts || []).map((row) => row.performed_by),
+      ...(assignments || []).map((row) => row.assigned_to),
+    ]);
+    const attemptsByTicket = new Map<string, typeof attempts>();
+    for (const row of attempts || []) {
+      const list = attemptsByTicket.get(row.ticket_number) || [];
+      list.push(row);
+      attemptsByTicket.set(row.ticket_number, list);
+    }
+    const assignmentByTicket = new Map((assignments || []).map((row) => [row.ticket_number, row]));
+    const now = Date.now();
+    const priority: Record<string, number> = { overdue: 0, due_soon: 1, on_track: 2, unknown: 3 };
+    let items = open.map((review) => {
+      const list = attemptsByTicket.get(review.ticketNumber) || [];
+      const last = list[list.length - 1];
+      const assignment = assignmentByTicket.get(review.ticketNumber);
+      return {
+        review,
+        attemptsUsed: list.length,
+        lastOutcome: last?.outcome || null,
+        lastAttemptAt: last?.attempted_at || null,
+        lastPerformedBy: last ? names.get(last.performed_by) || 'موظف' : null,
+        callbackAt: last?.callback_at || null,
+        answered: list.some((row) => row.outcome === 'answered'),
+        assignment: assignment ? { userId: assignment.assigned_to, name: names.get(assignment.assigned_to) || 'حساب', updatedAt: assignment.updated_at } : null,
+      };
+    });
+    if (filter === 'mine') items = items.filter((item) => item.assignment?.userId === auth.userId);
+    else if (filter === 'unassigned') items = items.filter((item) => !item.assignment);
+    else if (filter === 'overdue') items = items.filter((item) => item.review.slaState === 'overdue');
+    else if (filter === 'callback') items = items.filter((item) => item.callbackAt && Date.parse(item.callbackAt) <= now && !item.answered);
+    else items = items.filter((item) => !item.answered);
+    items.sort((a, b) => (priority[a.review.slaState] - priority[b.review.slaState])
+      || Date.parse(a.review.contactBefore || '') - Date.parse(b.review.contactBefore || '')
+      || a.attemptsUsed - b.attemptsUsed);
+    return res.json({ items: items.slice(0, 200) });
+  } catch (error) {
+    return sendSheetReadError(res, error);
   }
 });
 
 apiRouter.get('/calls', requireRoles('system_admin', 'company_manager', 'quality_manager', 'review_agent'), async (req, res) => {
   try {
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
     const ticket = typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
-    let query = getAdminClient().from('call_attempts').select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by').order('attempted_at', { ascending: false }).limit(limit);
+    const outcome = typeof req.query.outcome === 'string' ? req.query.outcome.trim() : '';
+    const mine = req.query.mine === '1';
+    let query = getAdminClient().from('call_attempts')
+      .select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by')
+      .order('attempted_at', { ascending: false }).limit(limit);
     if (ticket) query = query.eq('ticket_number', ticket);
+    if (outcome) query = query.eq('outcome', outcome);
+    if (mine) query = query.eq('performed_by', authOf(req).userId);
     const { data, error } = await query;
     if (error) return sendError(res, 503, 'calls_unavailable', 'تعذر تحميل سجل الاتصالات.');
-    const actorIds = [...new Set((data || []).map((row) => row.performed_by))];
-    const names = new Map<string, string>();
-    if (actorIds.length) {
-      const { data: users } = await getAdminClient().from('app_users').select('user_id,full_name').in('user_id', actorIds);
-      for (const user of users || []) names.set(user.user_id, user.full_name);
-    }
+    const names = await userNames((data || []).map((row) => row.performed_by));
     return res.json({ items: (data || []).map((row) => ({ ...row, performed_by_name: names.get(row.performed_by) || 'مستخدم' })) });
   } catch {
     return sendError(res, 503, 'calls_unavailable', 'قاعدة الاتصالات غير متاحة.');
   }
 });
+
+apiRouter.post('/reviews/:ticketNumber/assign', requireRoles('system_admin', 'company_manager', 'quality_manager', 'review_agent'), async (req, res) => {
+  const parsed = z.object({ userId: z.string().uuid().nullable() }).strict().safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_assignment', 'بيانات الإسناد غير صالحة.');
+  const ticketNumber = String(req.params.ticketNumber || '').trim();
+  if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+  const auth = authOf(req);
+  const target = parsed.data.userId;
+  if (target && !['system_admin', 'company_manager', 'quality_manager'].includes(auth.profile.role) && target !== auth.userId) {
+    return sendError(res, 403, 'assignment_forbidden', 'يمكنك إسناد التذكرة لنفسك فقط. مدير الجودة أو مدير الشركة يمكنهم إسنادها لأي حساب.');
+  }
+  try {
+    const admin = getAdminClient();
+    const dataset = await readReviewsFromAppsScript();
+    const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
+    if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
+    await ensureReviewReceipt(ticketNumber, new Date().toISOString());
+    const { data: previous } = await admin.from('review_assignments').select('assigned_to').eq('ticket_number', ticketNumber).maybeSingle();
+    if (!target) {
+      await admin.from('review_assignments').delete().eq('ticket_number', ticketNumber);
+    } else {
+      const { data: account } = await admin.from('app_users').select('user_id,full_name,is_active').eq('user_id', target).maybeSingle();
+      if (!account || !account.is_active) return sendError(res, 404, 'assignee_not_found', 'الحساب المستهدف غير موجود أو معطل.');
+      const { error } = await admin.from('review_assignments').upsert({
+        ticket_number: ticketNumber, assigned_to: target, assigned_by: auth.userId, updated_at: new Date().toISOString(),
+      }, { onConflict: 'ticket_number' });
+      if (error) return sendError(res, 503, 'assignment_failed', 'تعذر حفظ الإسناد.');
+      if (target !== auth.userId) {
+        const review = dataset.records.find((item) => item.ticketNumber === ticketNumber);
+        void deliverNotifications([{
+          type: 'assignment', title: 'تم إسناد تذكرة إليك', severity: 'info',
+          message: `${auth.profile.fullName} أسند إليك تذكرة ${ticketNumber}${review?.store ? ` (${review.store})` : ''} للمتابعة.`,
+          ticketNumber, recipients: [target], createdBy: auth.userId,
+        }]).catch(() => undefined);
+      }
+    }
+    await addAudit({
+      actorUserId: auth.userId, eventType: 'assignment_changed', subjectType: 'user', subjectUserId: target || previous?.assigned_to || auth.userId,
+      newValues: { ticket: ticketNumber, assignedTo: target }, outcome: 'info',
+    });
+    return res.json({ ok: true, assignedTo: target, message: target ? 'تم إسناد التذكرة.' : 'تم إلغاء الإسناد.' });
+  } catch {
+    return sendError(res, 503, 'assignment_failed', 'تعذر حفظ الإسناد.');
+  }
+});
+
+let sweepRunning = false;
+export async function runNotificationSweep(): Promise<void> {
+  if (sweepRunning) return;
+  sweepRunning = true;
+  try {
+    const admin = getAdminClient();
+    const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
+    const records = dataset.records;
+    const tickets = records.map((review) => review.ticketNumber);
+    if (!tickets.length) return;
+    const { data: receipts, error: receiptError } = await admin.from('review_receipts').select('ticket_number').in('ticket_number', tickets).limit(5000);
+    if (receiptError) return;
+    const known = new Set((receipts || []).map((row) => row.ticket_number as string));
+    const nowIso = new Date().toISOString();
+    const missing = records.filter((review) => !known.has(review.ticketNumber));
+    if (known.size === 0 && missing.length) {
+      // First run: seed receipts silently so existing history is not re-announced.
+      for (let index = 0; index < missing.length; index += 100) {
+        await admin.from('review_receipts').upsert(missing.slice(index, index + 100).map((review) => ({
+          ticket_number: review.ticketNumber, first_seen_at: nowIso, last_seen_at: nowIso,
+        })), { onConflict: 'ticket_number', ignoreDuplicates: true });
+      }
+      return;
+    }
+    const accounts = await activeAccounts();
+    const staff = recipientsForRoles(accounts, ['review_agent', 'quality_manager', 'system_admin']);
+    const managers = recipientsForRoles(accounts, ['quality_manager', 'system_admin']);
+    for (let index = 0; index < missing.length; index += 100) {
+      await admin.from('review_receipts').upsert(missing.slice(index, index + 100).map((review) => ({
+        ticket_number: review.ticketNumber, first_seen_at: nowIso, last_seen_at: nowIso,
+      })), { onConflict: 'ticket_number', ignoreDuplicates: true });
+    }
+    const drafts: NotificationDraft[] = [];
+    for (const review of missing) {
+      drafts.push({
+        type: 'new_review', title: 'تقييم سلبي جديد وصل من الشيت', severity: 'warning',
+        message: `${review.store || 'متجر'} · تذكرة ${review.ticketNumber}${review.stars ? ` · ${review.stars} نجوم` : ''}. المطلوب: الاتصال بالتاجر قبل ${review.contactBefore ? new Date(review.contactBefore).toLocaleString('ar-LY') : 'الموعد المحدد'}.`,
+        ticketNumber: review.ticketNumber, recipients: staff, dedupeKey: `new_review:${review.ticketNumber}`,
+      });
+    }
+    if (drafts.length) await deliverNotifications(drafts);
+    const { data: assignments } = await admin.from('review_assignments').select('ticket_number,assigned_to').in('ticket_number', tickets).limit(5000);
+    const assignedTo = new Map((assignments || []).map((row) => [row.ticket_number as string, row.assigned_to as string]));
+    const { data: attempts } = await admin.from('call_attempts')
+      .select('ticket_number,attempt_number,outcome,callback_at').in('ticket_number', tickets).order('attempt_number').limit(5000);
+    const latestByTicket = new Map<string, { attempt_number: number; outcome: string; callback_at: string | null }>();
+    const answeredTickets = new Set<string>();
+    for (const row of attempts || []) {
+      latestByTicket.set(row.ticket_number, row);
+      if (row.outcome === 'answered') answeredTickets.add(row.ticket_number);
+    }
+    const open = records.filter((review) => review.followupStatus !== 'مغلق' && !answeredTickets.has(review.ticketNumber));
+    const now = Date.now();
+    const auto: NotificationDraft[] = [];
+    for (const review of open) {
+      const label = `${review.store || 'متجر'} · تذكرة ${review.ticketNumber}`;
+      const owner = assignedTo.get(review.ticketNumber);
+      const base = owner ? [owner, ...managers.filter((id) => id !== owner)] : managers;
+      if (review.slaState === 'overdue') {
+        auto.push({
+          type: 'followup_overdue', title: 'تجاوزت التذكرة مهلة 24 ساعة', severity: 'danger' as const,
+          message: `${label}: لم يُسجل اتصال داخل المهلة (الاتصال قبل ${review.contactBefore ? new Date(review.contactBefore).toLocaleString('ar-LY') : '—'}).`,
+          ticketNumber: review.ticketNumber, recipients: base, dedupeKey: `overdue:${review.ticketNumber}`,
+        });
+      } else if (review.slaState === 'due_soon') {
+        auto.push({
+          type: 'call_due', title: 'موعد الاتصال يقترب', severity: 'warning' as const,
+          message: `${label}: موعد الاتصال ${review.contactBefore ? new Date(review.contactBefore).toLocaleString('ar-LY') : '—'}. سجّل المحاولة قبل انتهاء المهلة.`,
+          ticketNumber: review.ticketNumber, recipients: base, dedupeKey: `call_due:${review.ticketNumber}`,
+        });
+      }
+      if ((review.traderStatus || '').includes('يفكّر يوقف')) {
+        auto.push({
+          type: 'merchant_at_risk', title: 'التاجر يفكّر يوقف التعامل', severity: 'danger' as const,
+          message: `${label}: وضع التاجر «يفكّر يوقف». راجع التذكرة وحدد خطوة المتابعة.`,
+          ticketNumber: review.ticketNumber, recipients: base, dedupeKey: `merchant_at_risk:${review.ticketNumber}`,
+        });
+      }
+      const latest = latestByTicket.get(review.ticketNumber);
+      if (latest?.callback_at && Date.parse(latest.callback_at) <= now) {
+        auto.push({
+          type: 'callback_due', title: 'حان موعد إعادة الاتصال', severity: 'warning' as const,
+          message: `${label}: موعد إعادة الاتصال ${new Date(latest.callback_at).toLocaleString('ar-LY')} بعد المحاولة ${latest.attempt_number}.`,
+          ticketNumber: review.ticketNumber, recipients: owner ? [owner] : staff, dedupeKey: `callback:${review.ticketNumber}:${latest.attempt_number}`,
+        });
+      }
+    }
+    if (auto.length) await deliverNotifications(auto);
+  } catch (error) {
+    console.error('[notifications] sweep failed', error instanceof Error ? error.message.slice(0, 80) : 'unknown');
+  } finally {
+    sweepRunning = false;
+  }
+}
 
 apiRouter.get('/audit', requireRoles('system_admin'), async (req, res) => {
   try {

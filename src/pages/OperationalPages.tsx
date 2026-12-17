@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import {
-  AlertTriangle, Bell, Check, Clock3, FileClock, FileText, LockKeyhole,
-  Phone, Plus, RefreshCw, ShieldCheck, UserRound, Users,
+  AlertOctagon, AlertTriangle, Bell, BellRing, Check, CheckCheck, ClipboardList, Clock3, FileClock, FileText,
+  History, LockKeyhole, Phone, PhoneCall, PhoneOff, Plus, RefreshCw, Send, ShieldCheck, UserCheck, UserRound, Users,
 } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import { ApiError, apiFetch, formatArabicDate, formatNumber } from '../lib/api';
-import type { AlertItem, AuditEvent, CallAttempt, UserProfile } from '../types';
+import type { AlertItem, AuditEvent, CallAttempt, CallQueueItem, DirectoryUser, NotificationSeverity, Review, UserProfile } from '../types';
+import { CALL_OUTCOME_LABELS as callOutcomeLabels, logCallAttempt, type CallOutcome } from '../lib/calls';
 import type { SystemRole } from '../domain/types';
 
 const roleLabels: Record<SystemRole, string> = {
@@ -45,57 +47,400 @@ function ServiceUnavailable({ error, subject }: { error: ApiError | null; subjec
   );
 }
 
+const canSendManual = (role?: SystemRole) => role === 'system_admin' || role === 'company_manager' || role === 'quality_manager';
+
+const severityLabels: Record<string, string> = { info: 'معلومة', success: 'نجاح', warning: 'تنبيه', danger: 'عاجل' };
+
+function alertIcon(type: string) {
+  if (type === 'new_review') return <BellRing size={19} />;
+  if (type === 'followup_overdue') return <AlertOctagon size={19} />;
+  if (type === 'call_exhausted') return <PhoneOff size={19} />;
+  if (type === 'callback_due' || type === 'call_due') return <Clock3 size={19} />;
+  if (type === 'assignment') return <UserCheck size={19} />;
+  if (type === 'manual') return <Send size={19} />;
+  if (type === 'merchant_at_risk') return <AlertTriangle size={19} />;
+  if (type === 'call_update') return <Phone size={19} />;
+  return <Bell size={19} />;
+}
+
 export function AlertsPage() {
-  const { session } = useAuth();
-  const { data, error, loading, refresh } = useRefreshable<{ items: AlertItem[] }>('/api/alerts', session?.access_token);
+  const { session, profile } = useAuth();
+  const [onlyUnread, setOnlyUnread] = useState(false);
+  const { data, error, loading, refresh } = useRefreshable<{ items: AlertItem[] }>(
+    `/api/alerts?limit=150${onlyUnread ? '&unread=1' : ''}`, session?.access_token,
+  );
   const [busyId, setBusyId] = useState('');
   const [message, setMessage] = useState('');
+  const [formError, setFormError] = useState('');
+  const [sending, setSending] = useState(false);
+  const [sendRevision, setSendRevision] = useState(0);
+  const [directory, setDirectory] = useState<DirectoryUser[] | null>(null);
+  const canSend = canSendManual(profile?.role);
+
+  const [audience, setAudience] = useState<'user' | 'role' | 'all'>('user');
+  const [recipient, setRecipient] = useState('');
+  const [roleTarget, setRoleTarget] = useState<SystemRole>('review_agent');
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [severity, setSeverity] = useState<NotificationSeverity>('info');
+  const [ticket, setTicket] = useState('');
+
+  useEffect(() => {
+    if (!canSend || !session?.access_token) return;
+    let alive = true;
+    void apiFetch<{ items: DirectoryUser[] }>('/api/users/directory', session.access_token)
+      .then((result) => { if (alive) setDirectory(result.items.filter((user) => user.isActive)); })
+      .catch(() => { if (alive) setDirectory([]); });
+    return () => { alive = false; };
+  }, [canSend, session?.access_token, sendRevision]);
 
   async function markRead(id: string) {
     setBusyId(id); setMessage('');
     try {
       await apiFetch(`/api/alerts/${encodeURIComponent(id)}/read`, session?.access_token, { method: 'PATCH' });
-      setMessage('تم تحديث حالة التنبيه.'); refresh();
+      refresh();
     } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : 'تعذر تحديث التنبيه.');
+      setMessage(reason instanceof Error ? reason.message : 'تعذر تحديث الإشعار.');
     } finally { setBusyId(''); }
   }
 
+  async function markAllRead() {
+    setBusyId('all');
+    try {
+      const result = await apiFetch<{ count: number }>('/api/alerts/read-all', session?.access_token, { method: 'POST' });
+      setMessage(`تم تعليم ${formatNumber(result.count)} إشعار كمقروء.`);
+      refresh();
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : 'تعذر تحديث الإشعارات.');
+    } finally { setBusyId(''); }
+  }
+
+  async function sendMessage(event: FormEvent) {
+    event.preventDefault();
+    if (sending) return;
+    setSending(true); setFormError(''); setMessage('');
+    try {
+      const result = await apiFetch<{ message: string }>('/api/alerts/send', session?.access_token, {
+        method: 'POST',
+        body: JSON.stringify({
+          audience,
+          role: audience === 'role' ? roleTarget : undefined,
+          recipientUserId: audience === 'user' ? recipient : undefined,
+          title: title.trim(),
+          message: body.trim(),
+          severity,
+          ticketNumber: ticket.trim() || undefined,
+        }),
+      });
+      setMessage(result.message);
+      setTitle(''); setBody(''); setTicket('');
+      refresh();
+    } catch (reason) {
+      setFormError(reason instanceof Error ? reason.message : 'تعذر إرسال الإشعار.');
+    } finally { setSending(false); }
+  }
+
+  const unreadCount = (data?.items || []).filter((item) => !item.read_at).length;
+
   return (
     <div className="page-stack">
-      <PageHeading eyebrow="مركز التنبيه" title="التنبيهات" description="تنبيهات حسب دورك، مثل تكرار تقييم المتجر أو متابعة حالة حساسة." action={<button className="button button-outline" onClick={refresh}><RefreshCw size={16} /> تحديث</button>} />
-      {message && <Notice title="حالة العملية" tone="info">{message}</Notice>}
-      {loading ? <Panel><LoadingState label="جاري تحميل التنبيهات" /></Panel> : error ? <ServiceUnavailable error={error} subject="التنبيهات" /> : data?.items.length ? (
-        <div className="operational-list">
-          {data.items.map((item) => (
-            <article className={`operational-card alert-card ${item.read_at ? 'is-read' : ''}`} key={item.notification_id}>
-              <span className="operational-icon"><Bell size={19} /></span>
-              <div className="operational-card-content">
-                <div className="operational-card-title"><strong>{alertLabel(item.notification_type)}</strong><StatusBadge value={item.read_at ? 'مقروء' : 'جديد'} /></div>
-                <p>{item.ticket_number ? `رقم التذكرة ${item.ticket_number}` : 'تنبيه تشغيل عام'}</p>
-                <small>{formatArabicDate(item.created_at, true)}{item.target_role ? ` · موجّه إلى ${roleLabels[item.target_role]}` : ''}</small>
-              </div>
-              {!item.read_at && <button className="button button-small button-outline" onClick={() => void markRead(item.notification_id)} disabled={busyId === item.notification_id}>{busyId === item.notification_id ? '...' : <><Check size={14} /> تم الاطلاع</>}</button>}
-            </article>
-          ))}
+      <PageHeading
+        eyebrow="مركز الإشعارات"
+        title="الإشعارات"
+        description="إشعارات تلقائية من الشيت ومهل الاتصال، ورسائل مباشرة من الإدارة لكل الحسابات."
+        action={<div className="filter-chips">
+          <button className={`chip ${!onlyUnread ? 'chip-active' : ''}`} onClick={() => setOnlyUnread(false)}>الكل</button>
+          <button className={`chip ${onlyUnread ? 'chip-active' : ''}`} onClick={() => setOnlyUnread(true)}>غير المقروءة{unreadCount ? ` (${formatNumber(unreadCount)})` : ''}</button>
+        </div>}
+      />
+      {message && <Notice title="تم" tone="success">{message}</Notice>}
+
+      <div className="alerts-layout">
+        <div className="alerts-main">
+          <div className="list-toolbar">
+            <span className="form-microcopy">{data ? `${formatNumber(data.items.length)} إشعار` : ''}</span>
+            <div className="list-toolbar-actions">
+              <button className="button button-small button-outline" disabled={!unreadCount || busyId === 'all'} onClick={() => void markAllRead()}><CheckCheck size={14} /> تعليم الكل كمقروء</button>
+              <button className="button button-small button-outline" onClick={refresh}><RefreshCw size={14} /> تحديث</button>
+            </div>
+          </div>
+          {loading ? <Panel><LoadingState label="جاري تحميل الإشعارات" /></Panel> : error ? <ServiceUnavailable error={error} subject="الإشعارات" /> : data?.items.length ? (
+            <div className="operational-list">
+              {data.items.map((item) => (
+                <article className={`operational-card alert-card alert-${item.severity} ${item.read_at ? 'is-read' : ''}`} key={item.notification_id}>
+                  <span className={`operational-icon alert-icon-${item.severity}`}>{alertIcon(item.notification_type)}</span>
+                  <div className="operational-card-content">
+                    <div className="operational-card-title">
+                      <strong>{item.title || alertLabel(item.notification_type)}</strong>
+                      <StatusBadge value={severityLabels[item.severity] || 'معلومة'} />
+                      {!item.read_at && <StatusBadge value="جديد" />}
+                    </div>
+                    {item.message && <p className="alert-message">{item.message}</p>}
+                    <small>
+                      {formatArabicDate(item.created_at, true)}
+                      {item.created_by_name ? ` · من ${item.created_by_name}` : ''}
+                      {item.target_role && item.is_manual ? ` · إلى ${roleLabels[item.target_role]}` : ''}
+                      {item.ticket_number && <> · <Link className="text-link" to={`/reviews/${encodeURIComponent(item.ticket_number)}`}>فتح التذكرة {item.ticket_number}</Link></>}
+                    </small>
+                  </div>
+                  {!item.read_at && <button className="button button-small button-outline" onClick={() => void markRead(item.notification_id)} disabled={busyId === item.notification_id}>{busyId === item.notification_id ? '...' : <><Check size={14} /> تم الاطلاع</>}</button>}
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="panel"><EmptyState icon={<Bell size={24} />} title={onlyUnread ? 'ما فيش إشعارات غير مقروءة' : 'ما فيش إشعارات حالياً'} description="توصلك هنا إشعارات التذاكر الجديدة، وتجاوز مهلة 24 ساعة، ومواعيد إعادة الاتصال، والإسنادات، ورسائل الإدارة." /></div>
+          )}
         </div>
-      ) : <div className="panel"><EmptyState icon={<Bell size={24} />} title="ما فيش تنبيهات حالياً" description="ستظهر هنا تنبيهات التكرار والمهلة والتصعيد عند توصيل بيانات التشغيل." /></div>}
+
+        {canSend && (
+          <aside className="alerts-side">
+            <Panel title="إرسال إشعار" subtitle="متاح لمدير النظام ومدير الشركة ومدير الجودة فقط.">
+              {formError && <Notice title="تعذر الإرسال" tone="danger">{formError}</Notice>}
+              <form className="form-grid alert-send-form" onSubmit={sendMessage}>
+                <FormField label="المستلمون" required>
+                  <select value={audience} onChange={(event) => setAudience(event.target.value as 'user' | 'role' | 'all')}>
+                    <option value="user">حساب محدد</option>
+                    <option value="role">كل حسابات دور</option>
+                    <option value="all">كل الحسابات النشطة</option>
+                  </select>
+                </FormField>
+                {audience === 'user' && (
+                  <FormField label="الحساب" required>
+                    <select value={recipient} onChange={(event) => setRecipient(event.target.value)} required>
+                      <option value="">اختر الحساب…</option>
+                      {(directory || []).map((user) => <option key={user.userId} value={user.userId}>{user.fullName} · {roleLabels[user.role]}</option>)}
+                    </select>
+                  </FormField>
+                )}
+                {audience === 'role' && (
+                  <FormField label="الدور" required>
+                    <select value={roleTarget} onChange={(event) => setRoleTarget(event.target.value as SystemRole)}>
+                      {(['system_admin', 'company_manager', 'quality_manager', 'review_agent', 'viewer'] as SystemRole[]).map((role) => <option key={role} value={role}>{roleLabels[role]}</option>)}
+                    </select>
+                  </FormField>
+                )}
+                <FormField label="الأولوية">
+                  <select value={severity} onChange={(event) => setSeverity(event.target.value as NotificationSeverity)}>
+                    <option value="info">معلومة</option>
+                    <option value="warning">تنبيه</option>
+                    <option value="danger">عاجل</option>
+                    <option value="success">إشادة</option>
+                  </select>
+                </FormField>
+                <FormField label="عنوان الإشعار" required><input value={title} onChange={(event) => setTitle(event.target.value)} required maxLength={120} placeholder="مثال: اجتماع فريق الجودة" /></FormField>
+                <div className="form-field field-wide"><FormField label="نص الإشعار" required><textarea rows={4} maxLength={1000} value={body} onChange={(event) => setBody(event.target.value)} required placeholder="اكتب الرسالة…" /></FormField></div>
+                <FormField label="رقم تذكرة (اختياري)" hint="لربط الإشعار بتذكرة محددة."><input value={ticket} onChange={(event) => setTicket(event.target.value)} maxLength={128} className="mono-value" /></FormField>
+                <div className="form-actions field-wide"><button className="button button-primary" disabled={sending}>{sending ? 'جاري الإرسال…' : <><Send size={15} /> إرسال الإشعار</>}</button></div>
+              </form>
+            </Panel>
+          </aside>
+        )}
+      </div>
     </div>
   );
 }
 
+function AttemptsProgress({ used }: { used: number }) {
+  return (
+    <span className="attempts-progress" title={`${used} من 3 محاولات`} aria-label={`${used} من 3 محاولات`}>
+      {[1, 2, 3].map((step) => <i key={step} className={step <= used ? (used >= 3 ? 'is-full' : 'is-used') : ''} />)}
+      <small>{used}/3</small>
+    </span>
+  );
+}
+
+function slaLabel(review: Review) {
+  if (review.followupStatus === 'مغلق') return 'مغلق';
+  if (review.slaState === 'overdue') return 'متأخر';
+  if (review.slaState === 'due_soon') return 'يقترب';
+  if (review.slaState === 'on_track') return 'ضمن المهلة';
+  return 'وقت غير معروف';
+}
+
+function QueueCard({ item, token, canAssign, directory, onDone }: {
+  item: CallQueueItem;
+  token?: string;
+  canAssign: boolean;
+  directory: DirectoryUser[];
+  onDone: (message: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [outcome, setOutcome] = useState<CallOutcome>('no_answer');
+  const [callback, setCallback] = useState('');
+  const [notes, setNotes] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const review = item.review;
+  const exhausted = item.attemptsUsed >= 3;
+  const needsCallback = outcome === 'no_answer' || outcome === 'callback_requested';
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true); setError('');
+    try {
+      const result = await logCallAttempt(review.ticketNumber, token, {
+        outcome, notes,
+        callbackAt: callback ? new Date(callback).toISOString() : null,
+      });
+      onDone(`${result.message} ${result.sheetMessage}`);
+      setOpen(false); setNotes(''); setCallback('');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'تعذر تسجيل المحاولة.');
+    } finally { setBusy(false); }
+  }
+
+  async function assign(userId: string | null) {
+    setBusy(true); setError('');
+    try {
+      const result = await apiFetch<{ message: string }>(`/api/reviews/${encodeURIComponent(review.ticketNumber)}/assign`, token, {
+        method: 'POST', body: JSON.stringify({ userId }),
+      });
+      onDone(result.message);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'تعذر حفظ الإسناد.');
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <article className={`queue-card sla-${review.slaState}`}>
+      <div className="queue-card-main">
+        <div className="queue-card-title">
+          <Link to={`/reviews/${encodeURIComponent(review.ticketNumber)}`} className="text-link"><strong>{review.store || 'متجر غير محدد'}</strong></Link>
+          <StatusBadge value={slaLabel(review)} />
+          {review.stars ? <span className="queue-stars">{review.stars} ★</span> : null}
+        </div>
+        <div className="queue-meta">
+          <span>تذكرة <Link to={`/reviews/${encodeURIComponent(review.ticketNumber)}`} className="text-link mono-value">{review.ticketNumber}</Link></span>
+          <span>الاتصال قبل {formatArabicDate(review.contactBefore)}</span>
+          {review.badReviews30Days !== null && <span>{formatNumber(review.badReviews30Days)} تقييمات سيئة / 30 يوماً</span>}
+        </div>
+        {review.ticketSubject && <p className="queue-subject">{review.ticketSubject}</p>}
+      </div>
+      <div className="queue-card-side">
+        <AttemptsProgress used={item.attemptsUsed} />
+        {item.lastOutcome && <small>آخر نتيجة: {callLabel(item.lastOutcome)}{item.lastPerformedBy ? ` · ${item.lastPerformedBy}` : ''}</small>}
+        {item.callbackAt && <small>إعادة الاتصال: {formatArabicDate(item.callbackAt, true)}</small>}
+        <div className="queue-assign">
+          {canAssign ? (
+            <select value={item.assignment?.userId || ''} disabled={busy} onChange={(event) => void assign(event.target.value || null)} aria-label="إسناد التذكرة">
+              <option value="">غير مسندة</option>
+              {directory.map((user) => <option key={user.userId} value={user.userId}>{user.fullName}</option>)}
+            </select>
+          ) : (
+            <span className="form-microcopy">{item.assignment ? `مسندة إلى ${item.assignment.name}` : 'غير مسندة'}</span>
+          )}
+        </div>
+        {exhausted ? (
+          <span className="queue-note">استُخدمت المحاولات الثلاث — أغلِق المتابعة</span>
+        ) : (
+          <button className={`button button-small ${open ? 'button-outline' : 'button-primary'}`} onClick={() => setOpen((value) => !value)}>
+            {open ? 'إغلاق' : <><PhoneCall size={14} /> محاولة {item.attemptsUsed + 1}</>}
+          </button>
+        )}
+      </div>
+      {open && !exhausted && (
+        <form className="queue-call-form form-grid" onSubmit={submit}>
+          {error && <div className="field-wide"><Notice title="تعذر الإجراء" tone="danger">{error}</Notice></div>}
+          <FormField label="النتيجة" required>
+            <select value={outcome} onChange={(event) => setOutcome(event.target.value as CallOutcome)}>
+              <option value="no_answer">لم يرد</option>
+              <option value="answered">تم الرد</option>
+              <option value="callback_requested">طلب الاتصال لاحقاً</option>
+              <option value="invalid_number">رقم غير صحيح</option>
+            </select>
+          </FormField>
+          <FormField label="موعد إعادة الاتصال" required={needsCallback} hint={needsCallback ? 'مطلوب' : 'اختياري'}>
+            <input type="datetime-local" value={callback} onChange={(event) => setCallback(event.target.value)} required={needsCallback} />
+          </FormField>
+          <div className="form-field field-wide"><FormField label="ملاحظة مختصرة"><input value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={1000} placeholder="ما الذي حدث في المكالمة…" /></FormField></div>
+          <div className="form-actions field-wide"><button className="button button-primary" disabled={busy}>{busy ? 'جاري الحفظ…' : <><Check size={14} /> حفظ المحاولة {item.attemptsUsed + 1} من 3</>}</button><span className="form-microcopy">يُحدَّث الشيت تلقائياً في K وL وU حسب صلاحية حسابك.</span></div>
+        </form>
+      )}
+    </article>
+  );
+}
+
 export function CallsPage() {
-  const { session } = useAuth();
-  const { data, error, loading, refresh } = useRefreshable<{ items: CallAttempt[] }>('/api/calls?limit=100', session?.access_token);
+  const { session, profile } = useAuth();
+  const [tab, setTab] = useState<'queue' | 'history'>('queue');
+  const [queueFilter, setQueueFilter] = useState<'all' | 'mine' | 'unassigned' | 'overdue' | 'callback'>('all');
+  const [historyMine, setHistoryMine] = useState(false);
+  const queue = useRefreshable<{ items: CallQueueItem[] }>(`/api/calls/queue?filter=${queueFilter}`, session?.access_token);
+  const history = useRefreshable<{ items: CallAttempt[] }>(`/api/calls?limit=150${historyMine ? '&mine=1' : ''}`, session?.access_token);
+  const [message, setMessage] = useState('');
+  const [directory, setDirectory] = useState<DirectoryUser[]>([]);
+  const canAssign = profile?.role === 'system_admin' || profile?.role === 'company_manager' || profile?.role === 'quality_manager';
+  const canCall = canAssign || profile?.role === 'review_agent';
+
+  useEffect(() => {
+    if (!canAssign || !session?.access_token) return;
+    let alive = true;
+    void apiFetch<{ items: DirectoryUser[] }>('/api/users/directory', session.access_token)
+      .then((result) => { if (alive) setDirectory(result.items.filter((user) => user.isActive && ['system_admin', 'company_manager', 'quality_manager', 'review_agent'].includes(user.role))); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [canAssign, session?.access_token]);
+
+  function handleDone(text: string) {
+    setMessage(text);
+    queue.refresh();
+    history.refresh();
+  }
+
+  const queueItems = queue.data?.items || [];
+  const counts = {
+    overdue: queueItems.filter((item) => item.review.slaState === 'overdue').length,
+    mine: queueItems.filter((item) => item.assignment?.userId === profile?.userId).length,
+    callback: queueItems.filter((item) => item.callbackAt && Date.parse(item.callbackAt) <= Date.now()).length,
+  };
+
   return (
     <div className="page-stack">
-      <PageHeading eyebrow="توثيق المتابعة" title="سجل الاتصالات" description="كل محاولة محفوظة كتسجيل مستقل باسم الموظف ووقتها ونتيجتها." action={<button className="button button-outline" onClick={refresh}><RefreshCw size={16} /> تحديث</button>} />
-      <Notice title="قواعد الاتصال" tone="info"><span>ثلاث محاولات في أوقات مختلفة. عند عدم الرد، حدّد موعداً مناسباً للمحاولة التالية، ولا تعد التاجر بتعويض.</span></Notice>
-      {loading ? <Panel><LoadingState label="جاري تحميل سجل الاتصالات" /></Panel> : error ? <ServiceUnavailable error={error} subject="سجل الاتصالات" /> : data?.items.length ? (
-        <div className="table-panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>التذكرة</th><th>المحاولة</th><th>النتيجة</th><th>الموظف</th><th>التاريخ</th><th>إعادة الاتصال</th><th>الملاحظة</th></tr></thead><tbody>
-          {data.items.map((item) => <tr key={item.call_attempt_id}><td className="mono-value">{item.ticket_number}</td><td>{formatNumber(item.attempt_number)}</td><td><StatusBadge value={callLabel(item.outcome)} /></td><td>{item.performed_by_name || 'موظف'}</td><td>{formatArabicDate(item.attempted_at, true)}</td><td>{formatArabicDate(item.callback_at, true)}</td><td className="table-notes">{item.notes || '—'}</td></tr>)}
-        </tbody></table></div></div>
-      ) : <div className="panel"><EmptyState icon={<Phone size={24} />} title="ما فيش اتصالات مسجلة" description="ستظهر المحاولات هنا بعد إعداد قاعدة التشغيل؛ لن تُنشأ سجلات اختبار." /></div>}
+      <PageHeading
+        eyebrow="نظام الاتصالات"
+        title="الاتصالات ومحاولات المتابعة"
+        description="ثلاث محاولات لكل تذكرة، كل محاولة باسم الحساب الذي نفّذها. بعد الثالثة دون رد تُغلق المتابعة."
+        action={<button className="button button-outline" onClick={() => { queue.refresh(); history.refresh(); }}><RefreshCw size={16} /> تحديث</button>}
+      />
+      {message && <Notice title="تم تسجيل الإجراء" tone="success">{message}</Notice>}
+      <Notice title="قواعد الاتصال" tone="info"><span>ثلاث محاولات في أوقات مختلفة. عند عدم الرد سجّل موعد إعادة الاتصال، ولا تعد التاجر بتعويض. المحاولة الرابعة غير متاحة.</span></Notice>
+
+      <div className="tabs">
+        <button className={`tab ${tab === 'queue' ? 'tab-active' : ''}`} onClick={() => setTab('queue')}><ClipboardList size={15} /> تذاكر تحتاج اتصال {queueItems.length ? <span className="tab-count">{formatNumber(queueItems.length)}</span> : null}</button>
+        <button className={`tab ${tab === 'history' ? 'tab-active' : ''}`} onClick={() => setTab('history')}><History size={15} /> سجل المحاولات</button>
+      </div>
+
+      {tab === 'queue' ? (
+        <>
+          <div className="filter-chips">
+            <button className={`chip ${queueFilter === 'all' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('all')}>كل المفتوحة</button>
+            <button className={`chip ${queueFilter === 'mine' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('mine')}>مسندة لي{counts.mine ? ` (${counts.mine})` : ''}</button>
+            <button className={`chip ${queueFilter === 'unassigned' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('unassigned')}>غير مسندة</button>
+            <button className={`chip ${queueFilter === 'overdue' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('overdue')}>متأخرة{counts.overdue ? ` (${counts.overdue})` : ''}</button>
+            <button className={`chip ${queueFilter === 'callback' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('callback')}>مواعيد إعادة الاتصال{counts.callback ? ` (${counts.callback})` : ''}</button>
+          </div>
+          {queue.loading ? <Panel><LoadingState label="جاري تحميل قائمة الاتصالات" /></Panel> : queue.error ? <ServiceUnavailable error={queue.error} subject="قائمة الاتصالات" /> : queueItems.length ? (
+            <div className="queue-list">
+              {queueItems.map((item) => <QueueCard key={item.review.ticketNumber} item={item} token={session?.access_token} canAssign={canAssign} directory={directory} onDone={handleDone} />)}
+            </div>
+          ) : <div className="panel"><EmptyState icon={<Phone size={24} />} title="ما فيش تذاكر مفتوحة تحتاج اتصال" description="كل التذاكر المفتوحة تم الرد عليها، أو استُخدمت محاولاتها الثلاث. غيّر الفلتر لرؤية الأخرى." /></div>}
+        </>
+      ) : (
+        <>
+          <div className="list-toolbar">
+            <span className="form-microcopy">{canCall ? 'كل محاولة محفوظة باسم الموظف ووقتها ونتيجتها.' : ''}</span>
+            <div className="filter-chips">
+              <button className={`chip ${!historyMine ? 'chip-active' : ''}`} onClick={() => setHistoryMine(false)}>الكل</button>
+              <button className={`chip ${historyMine ? 'chip-active' : ''}`} onClick={() => setHistoryMine(true)}>محاولاتي</button>
+            </div>
+          </div>
+          {history.loading ? <Panel><LoadingState label="جاري تحميل سجل الاتصالات" /></Panel> : history.error ? <ServiceUnavailable error={history.error} subject="سجل الاتصالات" /> : history.data?.items.length ? (
+            <div className="table-panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>التذكرة</th><th>المحاولة</th><th>النتيجة</th><th>الموظف</th><th>التاريخ</th><th>إعادة الاتصال</th><th>الملاحظة</th></tr></thead><tbody>
+              {history.data.items.map((item) => <tr key={item.call_attempt_id}><td className="mono-value"><Link className="text-link" to={`/reviews/${encodeURIComponent(item.ticket_number)}`}>{item.ticket_number}</Link></td><td>{formatNumber(item.attempt_number)} / 3</td><td><StatusBadge value={callLabel(item.outcome)} /></td><td>{item.performed_by_name || 'موظف'}</td><td>{formatArabicDate(item.attempted_at, true)}</td><td>{formatArabicDate(item.callback_at, true)}</td><td className="table-notes">{item.notes || '—'}</td></tr>)}
+            </tbody></table></div></div>
+          ) : <div className="panel"><EmptyState icon={<Phone size={24} />} title="ما فيش محاولات مسجلة" description="سجّل أول محاولة من صفحة «تذاكر تحتاج اتصال» أو من تفاصيل التذكرة." /></div>}
+        </>
+      )}
     </div>
   );
 }
@@ -372,18 +717,18 @@ function alertLabel(value: string) {
   const labels: Record<string, string> = {
     new_review: 'تقييم سلبي جديد', call_due: 'موعد اتصال مستحق', repeat_store_issue: 'تكرار تقييمات لمتجر',
     merchant_at_risk: 'التاجر يفكر في إيقاف التعامل', sync_failed: 'فشل في المزامنة',
-    write_conflict: 'تعارض في بيانات المتابعة', followup_overdue: 'متابعة متأخرة', write_pending: 'تحديث بانتظار الإرسال',
+    write_conflict: 'تعارض في بيانات المتابعة', followup_overdue: 'تجاوز مهلة 24 ساعة', write_pending: 'تحديث بانتظار الإرسال',
+    call_exhausted: 'استنفاد المحاولات الثلاث', callback_due: 'موعد إعادة الاتصال', assignment: 'إسناد تذكرة', manual: 'رسالة من الإدارة', call_update: 'تحديث اتصال',
   };
   return labels[value] || 'تنبيه متابعة';
 }
 function callLabel(value: string) {
-  const labels: Record<string, string> = { answered: 'تم الرد', no_answer: 'لم يرد', invalid_number: 'رقم غير صحيح', callback_requested: 'طلب الاتصال لاحقاً' };
-  return labels[value] || value;
+  return callOutcomeLabels[value] || value;
 }
 function auditLabel(value: string) {
   const labels: Record<string, string> = {
     user_created: 'إنشاء حساب', user_disabled: 'تعطيل حساب', user_role_changed: 'تغيير دور',
-    column_permission_granted: 'منح صلاحية عمود', column_permission_revoked: 'سحب صلاحية عمود', call_logged: 'تسجيل اتصال',
+    column_permission_granted: 'منح صلاحية عمود', column_permission_revoked: 'سحب صلاحية عمود', call_logged: 'تسجيل اتصال', assignment_changed: 'إسناد/إلغاء إسناد',
     followup_updated: 'تحديث متابعة', write_queued: 'إضافة تحديث معلّق', write_succeeded: 'نجاح كتابة',
     write_failed: 'فشل كتابة', write_conflict: 'تعارض كتابة', sync_started: 'بدء مزامنة', sync_succeeded: 'نجاح مزامنة',
     sync_failed: 'فشل مزامنة', notification_created: 'إنشاء تنبيه', setting_changed: 'تغيير إعداد', other: 'عملية أخرى',

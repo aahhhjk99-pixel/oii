@@ -61,13 +61,39 @@ export interface CallAttempt {
   performed_by_name?: string;
 }
 
+export type NotificationSeverity = 'info' | 'success' | 'warning' | 'danger';
+
 export interface AlertItem {
   notification_id: string;
   notification_type: string;
+  title: string | null;
+  message: string | null;
+  severity: NotificationSeverity;
+  is_manual: boolean;
   ticket_number: string | null;
   created_at: string;
   read_at: string | null;
   target_role: SystemRole | null;
+  recipient_user_id: string | null;
+  created_by_name: string | null;
+}
+
+export interface DirectoryUser {
+  userId: string;
+  fullName: string;
+  role: SystemRole;
+  isActive: boolean;
+}
+
+export interface CallQueueItem {
+  review: Review;
+  attemptsUsed: number;
+  lastOutcome: string | null;
+  lastAttemptAt: string | null;
+  lastPerformedBy: string | null;
+  callbackAt: string | null;
+  answered: boolean;
+  assignment: { userId: string; name: string; updatedAt: string } | null;
 }
 
 export interface AuditEvent {

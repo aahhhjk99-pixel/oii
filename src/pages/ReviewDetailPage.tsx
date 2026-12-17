@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowRight, Check, Clock3, FileText, History, LoaderCircle, Phone, ShieldAlert, Star } from 'lucide-react';
+import { ArrowRight, Check, Clock3, FileText, History, LoaderCircle, Phone, ShieldAlert, UserRound, Star } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import { ApiError, apiFetch, formatArabicDate } from '../lib/api';
 import { SHEET_LISTS } from '../data/sheetLists';
 import type { CallAttempt, Review } from '../types';
+import { CALL_OUTCOME_LABELS, logCallAttempt, type CallOutcome } from '../lib/calls';
 import { GENERAL_CELL_COLUMNS, SHEET_COLUMN_LABELS, type GeneralCellColumn } from '../domain/sheet-permissions';
 
 interface ReviewDetailResponse {
@@ -18,6 +19,9 @@ interface ReviewDetailResponse {
   permissionsAvailable: boolean;
   calls: CallAttempt[];
   callsAvailable?: boolean;
+  attemptsUsed?: number;
+  answered?: boolean;
+  assignment?: { userId: string; name: string; isMe: boolean } | null;
   duplicateTicket: boolean;
 }
 interface ScriptResponse {
@@ -130,7 +134,8 @@ export function ReviewDetailPage() {
   const [cellBaselineForm, setCellBaselineForm] = useState<Partial<Record<GeneralCellColumn, string>>>({});
   const [pendingWrite, setPendingWrite] = useState<PendingWrite | null>(null);
   const [pendingCellWrite, setPendingCellWrite] = useState<PendingCellWrite | null>(null);
-  const [callOutcome, setCallOutcome] = useState('no_answer');
+  const [callOutcome, setCallOutcome] = useState<CallOutcome>('no_answer');
+  const [suggestClose, setSuggestClose] = useState(false);
   const [callNotes, setCallNotes] = useState('');
   const [callbackAt, setCallbackAt] = useState('');
   const [error, setError] = useState<ApiError | null>(null);
@@ -281,32 +286,48 @@ export function ReviewDetailPage() {
     }
   }
 
+  async function reloadDetail() {
+    const fresh = normalizeDetail(await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token));
+    setDetail(fresh);
+    setForm(reviewToForm(fresh.review));
+  }
+
   async function recordAttempt(event: FormEvent) {
     event.preventDefault();
     if (!detail || !detail.callsAvailable) return;
     setBusy(true);
     setSuccess('');
     setError(null);
+    setSuggestClose(false);
     try {
-      const result = await apiFetch<{ message: string }>(`/api/reviews/${encodeURIComponent(ticketNumber)}/calls`, session?.access_token, {
-        method: 'POST',
-        body: JSON.stringify({
-          outcome: callOutcome,
-          notes: callNotes,
-          callbackAt: callbackAt ? new Date(callbackAt).toISOString() : null,
-          attemptedAt: new Date().toISOString(),
-          requestId: crypto.randomUUID(),
-        }),
+      const result = await logCallAttempt(ticketNumber, session?.access_token, {
+        outcome: callOutcome,
+        notes: callNotes,
+        callbackAt: callbackAt ? new Date(callbackAt).toISOString() : null,
       });
-      setSuccess(result.message || 'تم تسجيل المحاولة.');
+      setSuccess(`${result.message} ${result.sheetMessage}`);
+      setSuggestClose(result.suggestClose);
       setCallNotes('');
-      const fresh = normalizeDetail(await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token));
-      setDetail(fresh);
+      setCallbackAt('');
+      await reloadDetail();
     } catch (reason) {
       setError(reason instanceof ApiError ? reason : new ApiError('تعذر تسجيل الاتصال.', 0));
     } finally {
       setBusy(false);
     }
+  }
+
+  async function assign(userId: string | null) {
+    setBusy(true); setError(null); setSuccess('');
+    try {
+      const result = await apiFetch<{ message: string }>(`/api/reviews/${encodeURIComponent(ticketNumber)}/assign`, session?.access_token, {
+        method: 'POST', body: JSON.stringify({ userId }),
+      });
+      setSuccess(result.message);
+      await reloadDetail();
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason : new ApiError('تعذر حفظ الإسناد.', 0));
+    } finally { setBusy(false); }
   }
 
   if (loading) return <div className="page-stack"><LoadingState label="جاري تحميل تفاصيل التقييم" /></div>;
@@ -322,6 +343,7 @@ export function ReviewDetailPage() {
   const review = detail.review;
   const editorAllowed = ['system_admin', 'review_agent', 'quality_manager'].includes(profile?.role || '');
   const callsEnabled = Boolean(detail.callsAvailable);
+  const attemptsUsed = detail.attemptsUsed ?? detail.calls.length;
   const canEditGeneralCells = detail.permissionsAvailable && GENERAL_CELL_COLUMNS.some((column) => detail.editableColumns.includes(column));
   const canEditFollowup = detail.permissionsAvailable && Object.values(FOLLOWUP_COLUMN_BY_FIELD).some((column) => detail.editableColumns.includes(column));
 
@@ -389,27 +411,48 @@ export function ReviewDetailPage() {
             </form>
           </Panel>
 
-          <Panel title="تسجيل محاولة اتصال" subtitle="سجل المكالمات مستقل عن كتابة حقول المتابعة إلى الشيت">
-            {!callsEnabled && <Notice title="سجل المكالمات غير مفعّل" tone="warning">تفعيل كتابة K:U لا يفعّل تسجيل المحاولات. مسار سجل المكالمات ما زال مغلقاً ولم يُحفظ أي اتصال.</Notice>}
+          <Panel title="تسجيل محاولة اتصال" subtitle="ثلاث محاولات كحد أقصى لكل تذكرة؛ تُسجّل باسم حسابك ويُحدّث الشيت تلقائياً.">
+            {!callsEnabled && <Notice title="سجل المكالمات غير متاح" tone="warning">تعذر الاتصال بقاعدة سجل المحاولات؛ لم يُحفظ أي اتصال.</Notice>}
+            {callsEnabled && detail.answered && <Notice title="تم الرد على هذه التذكرة" tone="success">سُجل «تم الرد» في محاولة سابقة، فلا حاجة لمحاولات إضافية. أكمل حقول المتابعة في القسم التالي.</Notice>}
+            {callsEnabled && !detail.answered && attemptsUsed >= 3 && <Notice title="استُخدمت المحاولات الثلاث" tone="danger">لا تُقبل محاولة رابعة. حدّث حالة الاتصال إلى «لم يرد - 3 محاولات» وأغلِق المتابعة من حقول المتابعة.</Notice>}
+            {suggestClose && <Notice title="الخطوة التالية" tone="warning">سُجلت المحاولة الثالثة دون رد. اذهب إلى «حقول المتابعة»: تأكد أن حالة الاتصال «لم يرد - 3 محاولات»، اختر «مغلق» في حالة المتابعة، واملأ هل المشكلة قائمة والإجراء وملاحظة التاجر ثم احفظ.</Notice>}
+            <div className="call-progress-row">
+              <span className="call-progress-label">المحاولات المسجلة</span>
+              <span className="attempts-progress" aria-label={`${attemptsUsed} من 3 محاولات`}>
+                {[1, 2, 3].map((step) => <i key={step} className={step <= attemptsUsed ? (attemptsUsed >= 3 ? 'is-full' : 'is-used') : ''} />)}
+                <small>{attemptsUsed}/3</small>
+              </span>
+            </div>
             <form onSubmit={recordAttempt} className="form-grid">
-              <fieldset className="action-fields" disabled={busy || !editorAllowed || !callsEnabled || detail.duplicateTicket}>
-              <FormField label="نتيجة المحاولة" required>
-                <select value={callOutcome} onChange={(event) => setCallOutcome(event.target.value)}>
+              <fieldset className="action-fields" disabled={busy || !editorAllowed || !callsEnabled || detail.duplicateTicket || attemptsUsed >= 3 || Boolean(detail.answered) || review.followupStatus === 'مغلق'}>
+              <FormField label={`نتيجة المحاولة ${attemptsUsed + 1}`} required>
+                <select value={callOutcome} onChange={(event) => setCallOutcome(event.target.value as CallOutcome)}>
                   <option value="no_answer">لم يرد</option>
                   <option value="answered">تم الرد</option>
-                  <option value="invalid_number">رقم غير صحيح</option>
                   <option value="callback_requested">طلب الاتصال لاحقاً</option>
+                  <option value="invalid_number">رقم غير صحيح</option>
                 </select>
               </FormField>
-              <FormField label="موعد إعادة الاتصال" hint="مطلوب عند عدم الرد أو طلب الاتصال لاحقاً.">
-                <input type="datetime-local" value={callbackAt} onChange={(event) => setCallbackAt(event.target.value)} />
+              <FormField label="موعد إعادة الاتصال" required={callOutcome === 'no_answer' || callOutcome === 'callback_requested'} hint="مطلوب عند عدم الرد أو طلب الاتصال لاحقاً.">
+                <input type="datetime-local" value={callbackAt} onChange={(event) => setCallbackAt(event.target.value)} required={callOutcome === 'no_answer' || callOutcome === 'callback_requested'} />
               </FormField>
               <FormField label="ملاحظات المحاولة" hint="لا تسجل وعداً بتعويض أو مبلغ." >
                 <textarea rows={3} maxLength={1000} value={callNotes} onChange={(event) => setCallNotes(event.target.value)} placeholder="ملخص مختصر لما حدث…" />
               </FormField>
-              <div className="form-actions"><button className="button button-primary" disabled={busy || !callsEnabled}>{busy ? <LoaderCircle className="spin" size={16} /> : <Phone size={16} />} تسجيل المحاولة</button><span className="form-microcopy">يلزم تفعيل مستقل لهذا السجل؛ كتابة K:U لا تفتحه.</span></div>
+              <div className="form-actions"><button className="button button-primary" disabled={busy || !callsEnabled || attemptsUsed >= 3 || Boolean(detail.answered)}>{busy ? <LoaderCircle className="spin" size={16} /> : <Phone size={16} />} تسجيل المحاولة {Math.min(attemptsUsed + 1, 3)} من 3</button><span className="form-microcopy">تُحدَّث خلايا K وL وU في الشيت حسب منح الأعمدة لحسابك.</span></div>
               </fieldset>
             </form>
+          </Panel>
+
+          <Panel title="إسناد التذكرة" subtitle="من المسؤول عن هذه المتابعة؟">
+            <div className="assign-row">
+              <span>{detail.assignment ? <>مسندة إلى <strong>{detail.assignment.name}</strong></> : 'غير مسندة لأي حساب'}</span>
+              <div className="form-actions">
+                {!detail.assignment?.isMe && <button className="button button-small button-primary" disabled={busy || !editorAllowed} onClick={() => void assign(profile?.userId || null)}><UserRound size={14} /> إسناد لي</button>}
+                {detail.assignment && <button className="button button-small button-outline" disabled={busy || (!detail.assignment.isMe && !['system_admin', 'company_manager', 'quality_manager'].includes(profile?.role || ''))} onClick={() => void assign(null)}>إلغاء الإسناد</button>}
+              </div>
+            </div>
+            {editorAllowed && <p className="form-microcopy">يمكن لمدير النظام ومدير الشركة ومدير الجودة إسناد التذكرة لأي حساب من شاشة «الاتصالات»؛ موظف التقييمات يسندها لنفسه فقط.</p>}
           </Panel>
 
           <Panel title="حقول المتابعة" subtitle="التحديث الجزئي يقتصر على خلايا K:U التي يملك الحساب منحتها؛ كل قيمة تُقارن بخط أساس القراءة.">
@@ -458,7 +501,7 @@ export function ReviewDetailPage() {
                 {detail.calls.map((attempt) => (
                   <div className="timeline-item" key={attempt.call_attempt_id}>
                     <span className="timeline-dot"><Phone size={13} /></span>
-                    <div><strong>محاولة {attempt.attempt_number}: {attempt.outcome}</strong><small>{formatArabicDate(attempt.attempted_at, true)} · {attempt.performed_by_name || 'موظف'}</small>{attempt.notes && <p>{attempt.notes}</p>}</div>
+                    <div><strong>محاولة {attempt.attempt_number} من 3: {CALL_OUTCOME_LABELS[attempt.outcome] || attempt.outcome}</strong><small>{formatArabicDate(attempt.attempted_at, true)} · {attempt.performed_by_name || 'موظف'}{attempt.callback_at ? ` · إعادة الاتصال ${formatArabicDate(attempt.callback_at, true)}` : ''}</small>{attempt.notes && <p>{attempt.notes}</p>}</div>
                   </div>
                 ))}
               </div>

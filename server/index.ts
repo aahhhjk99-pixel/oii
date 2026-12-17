@@ -2,7 +2,7 @@ import express from 'express';
 import { createServer as createHttpServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { apiRouter } from './routes';
+import { apiRouter, runNotificationSweep } from './routes';
 
 const app = express();
 const httpServer = createHttpServer(app);
@@ -45,3 +45,8 @@ if (isProduction) {
 httpServer.listen(port, '0.0.0.0', () => {
   console.log(`Nawras web listening on 0.0.0.0:${port}`);
 });
+
+// Automatic notifications: new tickets from the Sheet, 24h SLA, callbacks, merchant risk.
+const NOTIFY_SWEEP_MS = 10 * 60_000;
+setTimeout(() => void runNotificationSweep(), 20_000).unref();
+setInterval(() => void runNotificationSweep(), NOTIFY_SWEEP_MS).unref();

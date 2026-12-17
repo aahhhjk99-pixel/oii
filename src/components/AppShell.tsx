@@ -1,4 +1,4 @@
-import { Suspense, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity, BarChart3, Bell, ClipboardList, FileClock, LayoutDashboard,
@@ -6,7 +6,28 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type { SystemRole } from '../domain/types';
+import { apiFetch } from '../lib/api';
 import { LoadingState } from './ui';
+
+
+function useUnreadAlerts(token?: string, role?: SystemRole) {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    if (!token) return;
+    let alive = true;
+    const load = () => {
+      void apiFetch<{ count: number }>('/api/alerts/unread', token)
+        .then((result) => { if (alive) setCount(result.count); })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 45_000);
+    const onFocus = () => load();
+    window.addEventListener('focus', onFocus);
+    return () => { alive = false; window.clearInterval(timer); window.removeEventListener('focus', onFocus); };
+  }, [token, role]);
+  return count;
+}
 
 const roleLabel: Record<SystemRole, string> = {
   system_admin: 'مدير النظام',
@@ -19,22 +40,22 @@ const roleLabel: Record<SystemRole, string> = {
 const navigation = [
   { to: '/', label: 'لوحة التحكم', icon: LayoutDashboard, roles: null, end: true },
   { to: '/reviews', label: 'التقييمات', icon: Star, roles: null },
-  { to: '/alerts', label: 'التنبيهات', icon: Bell, roles: null },
+  { to: '/alerts', label: 'الإشعارات', icon: Bell, roles: null },
   { to: '/reports', label: 'التقارير', icon: BarChart3, roles: null },
-  { to: '/calls', label: 'سجل الاتصالات', icon: Phone, roles: ['system_admin', 'company_manager', 'quality_manager', 'review_agent'] },
+  { to: '/calls', label: 'الاتصالات', icon: Phone, roles: ['system_admin', 'company_manager', 'quality_manager', 'review_agent'] },
   { to: '/audit', label: 'سجل التدقيق', icon: ShieldCheck, roles: ['system_admin'] },
   { to: '/users', label: 'إدارة الحسابات', icon: Users, roles: ['system_admin'] },
   { to: '/settings', label: 'الإعدادات', icon: Settings, roles: ['system_admin'] },
 ] as const;
 
 const pageTitles: Array<[string, string]> = [
-  ['/reviews/', 'تفاصيل التقييم'], ['/reviews', 'التقييمات'], ['/alerts', 'التنبيهات'],
+  ['/reviews/', 'تفاصيل التقييم'], ['/reviews', 'التقييمات'], ['/calls', 'الاتصالات ومحاولات المتابعة'], ['/alerts', 'الإشعارات'],
   ['/reports', 'التقارير'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'],
   ['/users', 'إدارة الحسابات'], ['/settings', 'الإعدادات'], ['/', 'لوحة التحكم'],
 ];
 
 export function AppShell() {
-  const { profile, signOut, config } = useAuth();
+  const { profile, signOut, config, session } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
@@ -44,6 +65,8 @@ export function AppShell() {
   );
   const items = navigation.filter((item) => !item.roles || (profile && (item.roles as readonly string[]).includes(profile.role)));
   const initial = profile?.fullName?.trim().slice(0, 1) || 'ن';
+  const unread = useUnreadAlerts(session?.access_token, profile?.role);
+  const unreadLabel = unread > 99 ? '99+' : String(unread);
 
   async function handleSignOut() {
     await signOut();
@@ -70,7 +93,7 @@ export function AppShell() {
             >
               <Icon size={19} strokeWidth={1.8} />
               <span>{label}</span>
-              {label === 'التنبيهات' && <span className="nav-dot" aria-label="تنبيهات" />}
+              {label === 'الإشعارات' && unread > 0 && <span className="nav-dot nav-dot-count" aria-label={`${unread} إشعار غير مقروء`}>{unreadLabel}</span>}
             </NavLink>
           ))}
         </nav>
@@ -94,7 +117,7 @@ export function AppShell() {
             <div className="breadcrumb"><span>النورس</span><i>/</i><strong>{title}</strong></div>
           </div>
           <div className="topbar-end">
-            <Link to="/alerts" className="topbar-alert" aria-label="التنبيهات"><Bell size={19} /><span className="topbar-alert-dot" /></Link>
+            <Link to="/alerts" className="topbar-alert" aria-label={unread ? `التنبيهات (${unread} غير مقروءة)` : 'التنبيهات'}><Bell size={19} />{unread > 0 && <span className="topbar-alert-dot topbar-alert-count">{unreadLabel}</span>}</Link>
             <div className="user-chip">
               <span className="user-avatar">{initial}</span>
               <span className="user-chip-copy"><strong>{profile?.fullName || 'مستخدم'}</strong><small>{profile ? roleLabel[profile.role] : ''}</small></span>
@@ -108,7 +131,7 @@ export function AppShell() {
       <nav className="mobile-bottom-nav" aria-label="التنقل السريع">
         <NavLink to="/" end className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><LayoutDashboard size={19} /><span>الرئيسية</span></NavLink>
         <NavLink to="/reviews" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><ClipboardList size={19} /><span>التقييمات</span></NavLink>
-        <NavLink to="/alerts" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><Bell size={19} /><span>التنبيهات</span></NavLink>
+        <NavLink to="/alerts" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><Bell size={19} /><span>الإشعارات</span></NavLink>
         <button onClick={() => setMobileMenuOpen(true)}><Menu size={19} /><span>المزيد</span></button>
       </nav>
     </div>
