@@ -830,12 +830,19 @@ export function UsersPage() {
                 <div className="user-row-main"><strong>{user.fullName}</strong><small dir="ltr">{user.email}</small><div className="user-row-tags"><StatusBadge value={roleLabels[user.role]} /><StatusBadge value={user.isActive ? 'نشط' : 'معطل'} />{user.telegramChatId && <StatusBadge value="تيليجرام مرتبط" />}</div>
                   <div className="telegram-row"><input dir="ltr" inputMode="numeric" className="priority-select mono-value" placeholder="معرّف دردشة تيليجرام" aria-label="معرّف دردشة تيليجرام" value={telegramDraft[user.userId] ?? user.telegramChatId ?? ''} onChange={(event) => setTelegramDraft((current) => ({ ...current, [user.userId]: event.target.value }))} maxLength={21} /><button className="button button-small button-outline" disabled={pendingId === user.userId} onClick={() => void saveTelegram(user)}>حفظ تيليجرام</button></div>
                 </div>
-                <button className="button button-small button-outline" onClick={() => setEditUser(user)}><Pencil size={14} /> تعديل</button>
-                {user.role !== 'system_admin' && <button className="button button-small button-outline" onClick={() => setAccessUser(user)}><KeySquare size={14} /> الصلاحيات</button>}
-                {user.role !== 'system_admin' && <button className="button button-small button-outline" onClick={() => setSelectedPermissionUserId((current) => current === user.userId ? '' : user.userId)}>{selectedPermissionUserId === user.userId ? 'إخفاء الأعمدة' : 'صلاحيات الأعمدة'}</button>}
-                <button className={`button button-small ${user.isActive ? 'button-outline' : 'button-primary'}`} disabled={pendingId === user.userId || user.role === 'system_admin' || user.userId === profile?.userId} onClick={() => void toggleActive(user)}>{pendingId === user.userId ? '...' : user.isActive ? 'تعطيل' : 'تفعيل'}</button>
-                <button className="button button-small button-danger-outline" title="حذف الحساب" disabled={pendingId === user.userId || user.userId === profile?.userId || (user.role === 'system_admin')} onClick={() => void deleteUser(user)}><Trash2 size={14} /> حذف</button>
-                {user.isActive && <button className="button button-small button-outline" title="إنهاء كل جلسات الحساب" disabled={pendingId === user.userId} onClick={() => void signOutUser(user)}><LogOut size={14} /> خروج الأجهزة</button>}
+                <div className="user-row-actions">
+                  <button className="button button-small button-outline" onClick={() => setEditUser(user)}><Pencil size={13} /> تعديل</button>
+                  {user.role !== 'system_admin' && <button className="button button-small button-outline" onClick={() => setAccessUser(user)}><KeySquare size={13} /> الصلاحيات</button>}
+                  <button className={`button button-small ${user.isActive ? 'button-outline' : 'button-primary'}`} disabled={pendingId === user.userId || user.role === 'system_admin' || user.userId === profile?.userId} onClick={() => void toggleActive(user)}>{pendingId === user.userId ? '…' : user.isActive ? 'تعطيل' : 'تفعيل'}</button>
+                  <details className="row-menu">
+                    <summary className="button button-small button-outline" aria-label={`إجراءات أخرى لـ ${user.fullName}`}>⋯</summary>
+                    <div className="row-menu-list">
+                      {user.role !== 'system_admin' && <button type="button" onClick={(event) => { (event.currentTarget.closest('details') as HTMLDetailsElement).open = false; setSelectedPermissionUserId((current) => current === user.userId ? '' : user.userId); }}>{selectedPermissionUserId === user.userId ? 'إخفاء أعمدة الكتابة' : 'منح الكتابة لكل عمود'}</button>}
+                      {user.isActive && <button type="button" disabled={pendingId === user.userId} onClick={(event) => { (event.currentTarget.closest('details') as HTMLDetailsElement).open = false; void signOutUser(user); }}><LogOut size={13} /> إنهاء جلسات الأجهزة</button>}
+                    </div>
+                  </details>
+                  <button className="button button-small button-danger-outline" title="حذف الحساب" disabled={pendingId === user.userId || user.userId === profile?.userId || (user.role === 'system_admin')} onClick={() => void deleteUser(user)}><Trash2 size={13} /> حذف</button>
+                </div>
               </article>)}
             </div>
           ) : <EmptyState icon={<Users size={22} />} title="لا توجد حسابات ظاهرة" description="يظهر الحساب بعد توصيل قاعدة التشغيل." />}

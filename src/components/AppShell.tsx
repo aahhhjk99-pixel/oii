@@ -157,8 +157,9 @@ export function AppShell() {
       <nav className="mobile-bottom-nav" aria-label="التنقل السريع">
         {can('page_dashboard') && <NavLink to="/" end className={({ isActive }) => isActive ? 'mobile-nav-active' : ''} onTouchStart={() => prefetchRoute('/')}><LayoutDashboard size={19} /><span>الرئيسية</span></NavLink>}
         {can('page_reviews') && <NavLink to="/reviews" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><ClipboardList size={19} /><span>التقييمات</span></NavLink>}
-        {can('page_alerts') && <NavLink to="/alerts" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><Bell size={19} /><span>الإشعارات</span></NavLink>}
-        <button onClick={() => setMobileMenuOpen(true)}><Menu size={19} /><span>المزيد</span></button>
+        {can('page_calls') && <NavLink to="/calls" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><Phone size={19} /><span>الاتصالات</span></NavLink>}
+        {can('page_alerts') && <NavLink to="/alerts" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><Bell size={19} /><span>الإشعارات</span>{unread > 0 && <i className="mobile-nav-badge">{unreadLabel}</i>}</NavLink>}
+        <button onClick={() => setMobileMenuOpen(true)} aria-label="المزيد من الأقسام"><Menu size={19} /><span>المزيد</span></button>
       </nav>
     </div>
   );

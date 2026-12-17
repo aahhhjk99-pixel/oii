@@ -1,3 +1,4 @@
+import { ToggleSwitch } from '../pages/AccessPage';
 import { useState, type FormEvent } from 'react';
 import { apiFetch } from '../lib/api';
 import type { SystemRole } from '../domain/types';
@@ -55,7 +56,7 @@ export function AccountEditModal({ user, isSelf, token, onClose, onSaved }: {
           {!isAdmin && password && <FormField label="تأكيد كلمة المرور" required><input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} minLength={12} autoComplete="new-password" /></FormField>}
           {!isAdmin && password && <label className="checkbox-row"><input type="checkbox" checked={requireChange} onChange={(e) => setRequireChange(e.target.checked)} /><span>أطلب تغييرها عند أول دخول</span></label>}
           {!isAdmin && <FormField label="الدور"><select value={role} onChange={(e) => setRole(e.target.value as SystemRole)}>{(['company_manager', 'quality_manager', 'review_agent', 'viewer'] as const).map((item) => <option key={item} value={item}>{roleLabels[item]}</option>)}</select></FormField>}
-          {!isAdmin && !isSelf && <label className="checkbox-row"><input type="checkbox" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} /><span>الحساب مفعّل (يستطيع الدخول)</span></label>}
+          {!isAdmin && !isSelf && <div className="toggle-row toggle-row-card"><span>الحساب مفعّل (يستطيع الدخول)</span><ToggleSwitch checked={isActive} onChange={setIsActive} label="الحساب مفعّل" /></div>}
           <div className="modal-foot"><button type="button" className="button button-outline" onClick={onClose}>إلغاء</button><button className="button button-primary" disabled={busy}>{busy ? 'جاري الحفظ…' : 'حفظ التعديل'}</button></div>
         </form>
       </div>

@@ -3,6 +3,7 @@ import { apiFetch } from '../lib/api';
 import { PERMISSIONS } from '../domain/permissions';
 import type { SystemRole } from '../domain/types';
 import { LoadingState, Notice } from './ui';
+import { ToggleSwitch } from '../pages/AccessPage';
 
 interface Group { groupId: string; name: string; description?: string | null; permissions: string[]; isActive: boolean; memberCount: number }
 interface Overview { groups: Group[]; memberships: Record<string, string[]>; overrides: Record<string, Record<string, boolean>> }
@@ -14,6 +15,8 @@ export function UserAccessModal({ userId, fullName, role, token, onClose, onSave
   const [error, setError] = useState('');
   const [groupIds, setGroupIds] = useState<Set<string>>(new Set());
   const [overrides, setOverrides] = useState<Record<string, boolean | null>>({});
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -54,42 +57,51 @@ export function UserAccessModal({ userId, fullName, role, token, onClose, onSave
         {error && <Notice title="تعذر" tone="danger">{error}</Notice>}
         {!overview ? (error ? null : <LoadingState label="جاري تحميل الصلاحيات" />) : (
           <div className="modal-body">
-            <h4>المجموعات</h4>
+            <div className="modal-section-bar"><h4>المجموعات</h4><span className="perm-total">{groupIds.size} مفعّلة</span></div>
             {overview.groups.length === 0 && <p className="form-microcopy">لا توجد مجموعات بعد؛ أنشئها من صفحة «المجموعات والصلاحيات».</p>}
-            <div className="access-grid">
-              {overview.groups.map((group) => (
-                <label className={`access-item ${group.isActive ? '' : 'access-item-off'}`} key={group.groupId}>
-                  <input type="checkbox" checked={groupIds.has(group.groupId)} onChange={(event) => setGroupIds((current) => {
-                    const next = new Set(current); if (event.target.checked) next.add(group.groupId); else next.delete(group.groupId); return next;
-                  })} />
-                  <span><strong>{group.name}</strong><small>{group.permissions.length} صلاحية{group.isActive ? '' : ' · المجموعة معطلة حالياً'}</small></span>
-                </label>
-              ))}
+            <div className="perm-rows perm-rows-modal">
+              {overview.groups.map((group) => {
+                const on = groupIds.has(group.groupId);
+                return (
+                  <div className={`perm-row ${on ? 'perm-row-on' : ''} ${group.isActive ? '' : 'access-item-off'}`} key={group.groupId} onClick={() => setGroupIds((current) => {
+                    const next = new Set(current); if (next.has(group.groupId)) next.delete(group.groupId); else next.add(group.groupId); return next;
+                  })}>
+                    <span className="perm-row-text"><strong>{group.name}</strong><small>{group.permissions.length} صلاحية{group.isActive ? '' : ' · المجموعة معطلة حالياً'}</small></span>
+                    <ToggleSwitch checked={on} onChange={(value) => setGroupIds((current) => { const next = new Set(current); if (value) next.add(group.groupId); else next.delete(group.groupId); return next; })} label={group.name} />
+                  </div>
+                );
+              })}
             </div>
-            <h4>استثناءات فردية</h4>
+            <div className="modal-section-bar"><h4>استثناءات فردية</h4><span className="perm-total">{Object.keys(overrides).length} استثناء</span></div>
             <p className="form-microcopy">«افتراضي» يترك الصلاحية كما يحددها الدور والمجموعات. «مسموح» يمنحها لهذا الحساب فقط، و«ممنوع» يسحبها منه فقط.</p>
-            {sections.map(([section, items]) => (
-              <div key={section} className="access-section">
-                <strong className="access-section-title">{section}</strong>
-                <div className="access-grid">
-                  {items.map((item) => {
-                    const value = overrides[item.key] ?? null;
-                    return (
-                      <div className="access-item access-item-tri" key={item.key}>
-                        <span><strong>{item.label}</strong><small>{item.key}</small></span>
-                        <span className="segmented" role="group" aria-label={item.label}>
-                          {([[null, 'افتراضي'], [true, 'مسموح'], [false, 'ممنوع']] as const).map(([v, text]) => (
-                            <button type="button" key={text} className={value === v ? 'segmented-on' : ''} onClick={() => setOverrides((current) => {
-                              const next = { ...current }; if (v === null) delete next[item.key]; else next[item.key] = v; return next;
-                            })}>{text}</button>
-                          ))}
-                        </span>
-                      </div>
-                    );
-                  })}
+            <div className="perm-toolbar"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ابحث عن صلاحية…" aria-label="بحث في الصلاحيات" /></div>
+            {sections.map(([section, items]) => {
+              const shown = q ? items.filter((item) => `${item.label} ${item.key}`.toLowerCase().includes(q)) : items;
+              if (!shown.length) return null;
+              const setCount = items.filter((item) => overrides[item.key] !== undefined).length;
+              return (
+                <div key={section} className="perm-section">
+                  <header className="perm-section-head"><div><strong>{section}</strong><small>{setCount ? `${setCount} معدّلة` : `${items.length} صلاحية`}</small></div></header>
+                  <div className="perm-rows">
+                    {shown.map((item) => {
+                      const value = overrides[item.key] ?? null;
+                      return (
+                        <div className={`perm-row perm-row-tri ${value !== null ? 'perm-row-on' : ''}`} key={item.key}>
+                          <span className="perm-row-text"><strong>{item.label}</strong><small>{item.key}</small></span>
+                          <span className="segmented" role="group" aria-label={item.label}>
+                            {([[null, 'افتراضي'], [true, 'مسموح'], [false, 'ممنوع']] as const).map(([v, text]) => (
+                              <button type="button" key={text} className={value === v ? `segmented-on ${v === true ? 'seg-allow' : v === false ? 'seg-deny' : ''}` : ''} onClick={() => setOverrides((current) => {
+                                const next = { ...current }; if (v === null) delete next[item.key]; else next[item.key] = v; return next;
+                              })}>{text}</button>
+                            ))}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
         <div className="modal-foot"><button className="button button-outline" onClick={onClose}>إلغاء</button><button className="button button-primary" disabled={busy || !overview || role === 'system_admin'} onClick={() => void save()}>{busy ? 'جاري الحفظ…' : 'حفظ الصلاحيات'}</button></div>
