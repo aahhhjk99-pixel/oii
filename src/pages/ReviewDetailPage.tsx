@@ -6,10 +6,16 @@ import { useAuth } from '../contexts/AuthContext';
 import { ApiError, apiFetch, formatArabicDate } from '../lib/api';
 import { SHEET_LISTS } from '../data/sheetLists';
 import type { CallAttempt, Review } from '../types';
+import { GENERAL_CELL_COLUMNS, SHEET_COLUMN_LABELS, type GeneralCellColumn } from '../domain/sheet-permissions';
 
 interface ReviewDetailResponse {
   review: Review;
   expectedValues: Record<keyof FollowupForm, string | null>;
+  cellValues: Record<string, string>;
+  cellEditValues: Record<string, string | number | boolean | null>;
+  editableColumns: string[];
+  formulaColumns: string[];
+  permissionsAvailable: boolean;
   calls: CallAttempt[];
   callsAvailable?: boolean;
   duplicateTicket: boolean;
@@ -42,10 +48,22 @@ interface PendingWrite {
   expectedValues: Partial<Record<keyof FollowupForm, string | null>>;
 }
 
+interface PendingCellWrite {
+  requestId: string;
+  changes: Partial<Record<GeneralCellColumn, string | number | null>>;
+  expectedValues: Partial<Record<GeneralCellColumn, string | null>>;
+}
+
 const baseForm: FollowupForm = {
   contactedAt: '', connectionStatus: '', dissatisfactionReason: '', responsibleParty: '',
   issueOngoing: '', actionTaken: '', satisfaction: '', traderStatus: '', traderNotes: '',
   followupStatus: '', contactedBy: '',
+};
+
+const FOLLOWUP_COLUMN_BY_FIELD: Record<keyof FollowupForm, string> = {
+  contactedAt: 'K', connectionStatus: 'L', dissatisfactionReason: 'M', responsibleParty: 'N',
+  issueOngoing: 'O', actionTaken: 'P', satisfaction: 'Q', traderStatus: 'R', traderNotes: 'S',
+  followupStatus: 'T', contactedBy: 'U',
 };
 
 function reviewToForm(review: Review): FollowupForm {
@@ -64,13 +82,54 @@ function reviewToForm(review: Review): FollowupForm {
   };
 }
 
+function normalizeDetail(response: ReviewDetailResponse): ReviewDetailResponse {
+  return {
+    ...response,
+    cellValues: response.cellValues || {},
+    cellEditValues: response.cellEditValues || {},
+    editableColumns: Array.isArray(response.editableColumns) ? response.editableColumns : [],
+    formulaColumns: Array.isArray(response.formulaColumns) ? response.formulaColumns : [],
+    permissionsAvailable: response.permissionsAvailable === true,
+  };
+}
+
+function initialCellInput(
+  column: GeneralCellColumn,
+  rawValue: string | number | boolean | null | undefined,
+  displayValue: string | undefined,
+): string {
+  const value = column === 'H' || column === 'I'
+    ? rawValue ?? displayValue ?? ''
+    : column === 'A' || column === 'J'
+      ? rawValue ?? displayValue ?? ''
+      : displayValue ?? rawValue ?? '';
+  if ((column === 'A' || column === 'J') && (typeof value === 'string' || typeof value === 'number') && value !== '') {
+    const date = new Date(value);
+    if (Number.isFinite(date.getTime())) return date.toISOString().slice(0, 10);
+  }
+  return value === null ? '' : String(value);
+}
+
+function normalizeGeneralCellInput(
+  column: GeneralCellColumn,
+  input: string,
+): string | number | null {
+  if (input === '') return null;
+  if (column === 'A' || column === 'J') return `${input}T00:00:00.000Z`;
+  if (column === 'H' || column === 'I') return Number(input);
+  return input;
+}
+
 export function ReviewDetailPage() {
   const { ticketNumber = '' } = useParams();
   const { session, profile, config } = useAuth();
   const [detail, setDetail] = useState<ReviewDetailResponse | null>(null);
   const [script, setScript] = useState<ScriptResponse | null>(null);
   const [form, setForm] = useState<FollowupForm>(baseForm);
+  const [cellForm, setCellForm] = useState<Partial<Record<GeneralCellColumn, string>>>({});
+  const [cellBaselineForm, setCellBaselineForm] = useState<Partial<Record<GeneralCellColumn, string>>>({});
   const [pendingWrite, setPendingWrite] = useState<PendingWrite | null>(null);
+  const [pendingCellWrite, setPendingCellWrite] = useState<PendingCellWrite | null>(null);
   const [callOutcome, setCallOutcome] = useState('no_answer');
   const [callNotes, setCallNotes] = useState('');
   const [callbackAt, setCallbackAt] = useState('');
@@ -88,10 +147,15 @@ export function ReviewDetailPage() {
       apiFetch<ScriptResponse>('/api/call-script', session?.access_token).catch(() => null),
     ]).then(([response, callScript]) => {
       if (!alive) return;
-      setDetail(response);
+      const normalized = normalizeDetail(response);
+      setDetail(normalized);
       setScript(callScript);
-      setForm(reviewToForm(response.review));
+      setForm(reviewToForm(normalized.review));
+      const initialCells = Object.fromEntries(GENERAL_CELL_COLUMNS.map((column) => [column, initialCellInput(column, normalized.cellEditValues[column], normalized.cellValues[column])]));
+      setCellForm(initialCells);
+      setCellBaselineForm(initialCells);
       setPendingWrite(null);
+      setPendingCellWrite(null);
       setError(null);
     }).catch((reason) => {
       if (!alive) return;
@@ -122,6 +186,7 @@ export function ReviewDetailPage() {
       const changes: PendingWrite['changes'] = {};
       const expectedValues: PendingWrite['expectedValues'] = {};
       for (const [field, reviewField] of mapping) {
+        if (!detail.permissionsAvailable || !detail.editableColumns.includes(FOLLOWUP_COLUMN_BY_FIELD[field])) continue;
         const next = form[field];
         const previous = detail.review[reviewField] as string | null;
         if (next !== (previous || '')) {
@@ -145,9 +210,12 @@ export function ReviewDetailPage() {
       setPendingWrite(null);
       setSuccess(result.message || 'تم حفظ التحديث.');
       try {
-        const fresh = await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token);
+        const fresh = normalizeDetail(await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token));
         setDetail(fresh);
         setForm(reviewToForm(fresh.review));
+        const freshCells = Object.fromEntries(GENERAL_CELL_COLUMNS.map((column) => [column, initialCellInput(column, fresh.cellEditValues[column], fresh.cellValues[column])]));
+        setCellForm(freshCells);
+        setCellBaselineForm(freshCells);
       } catch {
         setError(new ApiError('تم تأكيد الحفظ، لكن تعذر تحديث العرض. أعد تحميل الصفحة لمراجعة القيم.', 0, 'refresh_after_write_failed'));
       }
@@ -155,6 +223,59 @@ export function ReviewDetailPage() {
       const failure = reason instanceof ApiError ? reason : new ApiError('تعذر حفظ التحديث.', 0);
       setError(failure);
       if (failure.status > 0 && failure.status < 500 && failure.code !== 'write_in_progress') setPendingWrite(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveSourceCells(event: FormEvent) {
+    event.preventDefault();
+    if (!detail || !writeEnabled || !detail.permissionsAvailable || !editorAllowed) return;
+    setBusy(true);
+    setSuccess('');
+    setError(null);
+    let payload = pendingCellWrite;
+    if (!payload) {
+      const changes: PendingCellWrite['changes'] = {};
+      const expectedValues: PendingCellWrite['expectedValues'] = {};
+      for (const column of GENERAL_CELL_COLUMNS) {
+        if (!detail.editableColumns.includes(column)) continue;
+        const nextInput = cellForm[column] ?? '';
+        if (nextInput === (cellBaselineForm[column] ?? '')) continue;
+        const next = normalizeGeneralCellInput(column, nextInput);
+        const previous = detail.cellValues[column] || '';
+        changes[column] = next;
+        expectedValues[column] = previous === '' ? null : previous;
+      }
+      if (Object.keys(changes).length === 0) {
+        setSuccess('ما فيش تغييرات جديدة للحفظ.');
+        setBusy(false);
+        return;
+      }
+      payload = { requestId: crypto.randomUUID(), changes, expectedValues };
+      setPendingCellWrite(payload);
+    }
+    try {
+      const result = await apiFetch<{ status: string; message: string }>(
+        `/api/reviews/${encodeURIComponent(ticketNumber)}/cells`, session?.access_token,
+        { method: 'POST', body: JSON.stringify(payload) },
+      );
+      setPendingCellWrite(null);
+      setSuccess(result.message || 'تم حفظ الخلايا.');
+      try {
+        const fresh = normalizeDetail(await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token));
+        setDetail(fresh);
+        setForm(reviewToForm(fresh.review));
+        const freshCells = Object.fromEntries(GENERAL_CELL_COLUMNS.map((column) => [column, initialCellInput(column, fresh.cellEditValues[column], fresh.cellValues[column])]));
+        setCellForm(freshCells);
+        setCellBaselineForm(freshCells);
+      } catch {
+        setError(new ApiError('تم تأكيد الحفظ، لكن تعذر تحديث العرض. أعد تحميل الصفحة لمراجعة القيم.', 0, 'refresh_after_write_failed'));
+      }
+    } catch (reason) {
+      const failure = reason instanceof ApiError ? reason : new ApiError('تعذر حفظ الخلايا.', 0);
+      setError(failure);
+      if (failure.status > 0 && failure.status < 500 && failure.code !== 'write_in_progress') setPendingCellWrite(null);
     } finally {
       setBusy(false);
     }
@@ -179,7 +300,7 @@ export function ReviewDetailPage() {
       });
       setSuccess(result.message || 'تم تسجيل المحاولة.');
       setCallNotes('');
-      const fresh = await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token);
+      const fresh = normalizeDetail(await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token));
       setDetail(fresh);
     } catch (reason) {
       setError(reason instanceof ApiError ? reason : new ApiError('تعذر تسجيل الاتصال.', 0));
@@ -201,6 +322,8 @@ export function ReviewDetailPage() {
   const review = detail.review;
   const editorAllowed = ['system_admin', 'review_agent', 'quality_manager'].includes(profile?.role || '');
   const callsEnabled = Boolean(detail.callsAvailable);
+  const canEditGeneralCells = detail.permissionsAvailable && GENERAL_CELL_COLUMNS.some((column) => detail.editableColumns.includes(column));
+  const canEditFollowup = detail.permissionsAvailable && Object.values(FOLLOWUP_COLUMN_BY_FIELD).some((column) => detail.editableColumns.includes(column));
 
   return (
     <div className="page-stack">
@@ -215,11 +338,11 @@ export function ReviewDetailPage() {
       {error && <Notice title="تعذر إكمال الإجراء" tone="danger">{error.message}</Notice>}
       {success && <Notice title="تم تسجيل الإجراء" tone="success">{success}</Notice>}
       {review.slaState === 'unknown' && <Notice title="وقت الوصول التاريخي غير معروف" tone="info">يظهر موعد العمود J كما هو، ولا نفترض وقت وصول قديم غير موجود في الشيت.</Notice>}
-      {review.slaState === 'overdue' && review.followupStatus !== 'مغلق' && <Notice title="المهلة متجاوزة" tone="danger">راجع الحالة وحدد خطوة متابعة. ستظل الأعمدة الأصلية A:J للعرض فقط.</Notice>}
+      {review.slaState === 'overdue' && review.followupStatus !== 'مغلق' && <Notice title="المهلة متجاوزة" tone="danger">راجع الحالة وحدد خطوة متابعة، مع الالتزام بصلاحيات العمود وحماية الخلايا ذات الصيغ.</Notice>}
 
       <div className="detail-grid">
         <div className="detail-main-column">
-          <Panel title="بيانات التقييم الأصلية" subtitle="من Google Sheets · للعرض فقط">
+          <Panel title="بيانات التقييم الأصلية" subtitle="من Google Sheets · بعض الخلايا قابلة للتحرير حسب الصلاحية">
             <div className="original-fields-grid">
               <ReadOnlyField label="رقم التذكرة" value={review.ticketNumber} mono />
               <ReadOnlyField label="كود الطلبية" value={review.orderCode} mono />
@@ -233,6 +356,37 @@ export function ReviewDetailPage() {
               <ReadOnlyField label="الاتصال قبل" value={formatArabicDate(review.contactBefore)} />
               <ReadOnlyField label="وقت أول ظهور بالتطبيق" value={formatArabicDate(review.firstSeenAt, true)} />
             </div>
+          </Panel>
+
+          <Panel title="خلايا المصدر الآمنة" subtitle="تعديل جزئي لخلايا البيانات في A وC:J فقط؛ B والعناوين والصيغ مستثناة دائماً.">
+            {!detail.permissionsAvailable && <Notice title="صلاحيات الأعمدة غير متاحة" tone="warning">أوقفنا المحرر حتى يمكن التحقق من المنح الحالية.</Notice>}
+            {!writeEnabled && <Notice title="الكتابة متوقفة حالياً" tone="warning">لن تُرسل أي تغييرات إلى الشيت ما دام مفتاح الكتابة العام مغلقاً.</Notice>}
+            {pendingCellWrite && <Notice title="طلب خلايا معلّق" tone="warning">سيُعاد إرسال الطلب نفسه بمعرّفه والقيم الأصلية. لا تعدّل الحقول قبل حسمه.</Notice>}
+            {detail.formulaColumns.some((column) => GENERAL_CELL_COLUMNS.includes(column as GeneralCellColumn)) && <Notice title="خلايا الصيغ محمية" tone="info">أزلنا أعمدة الصيغ من التحرير من دون عرض نصوص الصيغ.</Notice>}
+            <form onSubmit={saveSourceCells} className="form-grid followup-form">
+              <fieldset className="action-fields" disabled={busy || !editorAllowed || !writeEnabled || !detail.permissionsAvailable || detail.duplicateTicket || Boolean(pendingWrite) || Boolean(pendingCellWrite)}>
+                {GENERAL_CELL_COLUMNS.map((column) => {
+                  const hasGrant = detail.editableColumns.includes(column);
+                  const isFormula = detail.formulaColumns.includes(column);
+                  const editable = hasGrant && !isFormula;
+                  const hint = isFormula ? 'محمي: هذه الخلية تحتوي صيغة.' : !hasGrant ? 'لا توجد منحة كتابة لهذا العمود في حسابك.' : undefined;
+                  const inputType = column === 'A' || column === 'J' ? 'date' : column === 'H' || column === 'I' ? 'number' : 'text';
+                  const numericLimits = column === 'H' ? { min: 1, max: 5 } : column === 'I' ? { min: 0 } : {};
+                  return <FormField key={column} label={`${column} · ${SHEET_COLUMN_LABELS[column]}`} hint={hint}>
+                    <input
+                      type={inputType}
+                      value={cellForm[column] ?? ''}
+                      onChange={(event) => setCellForm((current) => ({ ...current, [column]: event.target.value }))}
+                      step={inputType === 'number' ? 1 : undefined}
+                      {...numericLimits}
+                      maxLength={inputType === 'text' ? 3000 : undefined}
+                      disabled={!editable}
+                    />
+                  </FormField>;
+                })}
+              </fieldset>
+              <div className="form-actions field-wide"><button type="submit" className="button button-primary" disabled={busy || !editorAllowed || !writeEnabled || !detail.permissionsAvailable || !canEditGeneralCells || detail.duplicateTicket || Boolean(pendingWrite)}>{busy ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />} {pendingCellWrite ? 'إعادة محاولة الطلب نفسه' : 'حفظ الخلايا المسموحة'}</button><span className="form-microcopy">لا نرسل صفاً كاملاً ولا نكتب في B أو في خلية صيغة.</span></div>
+            </form>
           </Panel>
 
           <Panel title="تسجيل محاولة اتصال" subtitle="سجل المكالمات مستقل عن كتابة حقول المتابعة إلى الشيت">
@@ -258,26 +412,27 @@ export function ReviewDetailPage() {
             </form>
           </Panel>
 
-          <Panel title="حقول المتابعة" subtitle="التحديث الجزئي يقتصر على خلايا K:U؛ كل قيمة تُقارن بخط أساس القراءة قبل الكتابة.">
+          <Panel title="حقول المتابعة" subtitle="التحديث الجزئي يقتصر على خلايا K:U التي يملك الحساب منحتها؛ كل قيمة تُقارن بخط أساس القراءة.">
             {!editorAllowed && <Notice title="صلاحية قراءة فقط" tone="info">حسابك لا يملك صلاحية تعديل حقول المتابعة.</Notice>}
-            {!writeEnabled && <Notice title="الحفظ متوقف حالياً" tone="warning">القراءة للعرض فقط. A:J لا تتغير؛ الكتابة تبقى مغلقة حتى نجاح اختبار المصدر وتفعيلها من مدير النظام.</Notice>}
+            {!detail.permissionsAvailable && <Notice title="صلاحيات الأعمدة غير متاحة" tone="warning">أوقفنا الحفظ حتى يمكن التحقق من المنح الحالية.</Notice>}
+            {!writeEnabled && <Notice title="الحفظ متوقف حالياً" tone="warning">قراءة الشيت متاحة، لكن الكتابة العامة تبقى مغلقة حتى تفعيلها صراحةً.</Notice>}
             {pendingWrite && <Notice title="طلب معلّق لإعادة المحاولة" tone="warning">الحقول مقفلة حتى نعيد إرسال نفس الطلب ومعرّف العملية والقيم الأصلية؛ لا تغيّرها قبل حسم نتيجة الطلب.</Notice>}
             {!detail.duplicateTicket && (
               <form onSubmit={saveFollowup} className="form-grid followup-form">
-                <fieldset className="action-fields" disabled={busy || !editorAllowed || !writeEnabled || detail.duplicateTicket || Boolean(pendingWrite)}>
-                <FormField label="تاريخ ووقت الاتصال"><input type="datetime-local" value={toLocalInput(form.contactedAt)} onChange={(event) => update('contactedAt', event.target.value ? new Date(event.target.value).toISOString() : '')} /></FormField>
-                <ListSelect label="حالة الاتصال" value={form.connectionStatus} values={SHEET_LISTS.connectionStatus} onChange={(v) => update('connectionStatus', v)} />
-                <ListSelect label="سبب عدم الرضا" value={form.dissatisfactionReason} values={SHEET_LISTS.dissatisfactionReason} onChange={(v) => update('dissatisfactionReason', v)} />
-                <ListSelect label="الجهة المسؤولة" value={form.responsibleParty} values={SHEET_LISTS.responsibleParty} onChange={(v) => update('responsibleParty', v)} />
-                <ListSelect label="هل المشكلة قائمة؟" value={form.issueOngoing} values={SHEET_LISTS.issueOngoing} onChange={(v) => update('issueOngoing', v)} />
-                <ListSelect label="الإجراء المتخذ" value={form.actionTaken} values={SHEET_LISTS.actionTaken} onChange={(v) => update('actionTaken', v)} />
-                <ListSelect label="الرضا بعد الاتصال" value={form.satisfaction} values={SHEET_LISTS.satisfaction} onChange={(v) => update('satisfaction', v)} />
-                <ListSelect label="وضع التاجر" value={form.traderStatus} values={SHEET_LISTS.traderStatus} onChange={(v) => update('traderStatus', v)} />
-                <ListSelect label="حالة المتابعة" value={form.followupStatus} values={SHEET_LISTS.followupStatus} onChange={(v) => update('followupStatus', v)} />
-                <FormField label="الموظف الذي اتصل"><input value={form.contactedBy} onChange={(event) => update('contactedBy', event.target.value)} maxLength={160} /></FormField>
-                <div className="form-field field-wide"><FormField label="ملاحظات التاجر وخطة المتابعة" hint="إذا ظلت المشكلة قائمة، دوّن هنا الخطوة التالية. لا تُدخل بيانات مالية أو وعوداً غير مصرح بها."><textarea rows={4} value={form.traderNotes} onChange={(event) => update('traderNotes', event.target.value)} maxLength={3000} placeholder="اكتب ملاحظة التاجر وخطوة المتابعة عند الحاجة…" /></FormField></div>
+                <fieldset className="action-fields" disabled={busy || !editorAllowed || !writeEnabled || !detail.permissionsAvailable || !canEditFollowup || detail.duplicateTicket || Boolean(pendingWrite) || Boolean(pendingCellWrite)}>
+                <FormField label="تاريخ ووقت الاتصال"><input type="datetime-local" value={toLocalInput(form.contactedAt)} onChange={(event) => update('contactedAt', event.target.value ? new Date(event.target.value).toISOString() : '')} disabled={!detail.editableColumns.includes('K')} /></FormField>
+                <ListSelect label="حالة الاتصال" value={form.connectionStatus} values={SHEET_LISTS.connectionStatus} onChange={(v) => update('connectionStatus', v)} disabled={!detail.editableColumns.includes('L')} />
+                <ListSelect label="سبب عدم الرضا" value={form.dissatisfactionReason} values={SHEET_LISTS.dissatisfactionReason} onChange={(v) => update('dissatisfactionReason', v)} disabled={!detail.editableColumns.includes('M')} />
+                <ListSelect label="الجهة المسؤولة" value={form.responsibleParty} values={SHEET_LISTS.responsibleParty} onChange={(v) => update('responsibleParty', v)} disabled={!detail.editableColumns.includes('N')} />
+                <ListSelect label="هل المشكلة قائمة؟" value={form.issueOngoing} values={SHEET_LISTS.issueOngoing} onChange={(v) => update('issueOngoing', v)} disabled={!detail.editableColumns.includes('O')} />
+                <ListSelect label="الإجراء المتخذ" value={form.actionTaken} values={SHEET_LISTS.actionTaken} onChange={(v) => update('actionTaken', v)} disabled={!detail.editableColumns.includes('P')} />
+                <ListSelect label="الرضا بعد الاتصال" value={form.satisfaction} values={SHEET_LISTS.satisfaction} onChange={(v) => update('satisfaction', v)} disabled={!detail.editableColumns.includes('Q')} />
+                <ListSelect label="وضع التاجر" value={form.traderStatus} values={SHEET_LISTS.traderStatus} onChange={(v) => update('traderStatus', v)} disabled={!detail.editableColumns.includes('R')} />
+                <ListSelect label="حالة المتابعة" value={form.followupStatus} values={SHEET_LISTS.followupStatus} onChange={(v) => update('followupStatus', v)} disabled={!detail.editableColumns.includes('T')} />
+                <FormField label="الموظف الذي اتصل"><input value={form.contactedBy} onChange={(event) => update('contactedBy', event.target.value)} maxLength={160} disabled={!detail.editableColumns.includes('U')} /></FormField>
+                <div className="form-field field-wide"><FormField label="ملاحظات التاجر وخطة المتابعة" hint="إذا ظلت المشكلة قائمة، دوّن هنا الخطوة التالية. لا تُدخل بيانات مالية أو وعوداً غير مصرح بها."><textarea rows={4} value={form.traderNotes} onChange={(event) => update('traderNotes', event.target.value)} maxLength={3000} placeholder="اكتب ملاحظة التاجر وخطوة المتابعة عند الحاجة…" disabled={!detail.editableColumns.includes('S')} /></FormField></div>
                 </fieldset>
-                <div className="form-actions field-wide"><button type="submit" className="button button-primary" disabled={busy || !editorAllowed || !writeEnabled || detail.duplicateTicket}>{busy ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />} {pendingWrite ? 'إعادة محاولة الطلب نفسه' : 'حفظ التغييرات'}</button><span className="form-microcopy">لا يمكن حذف التقييم أو تعديل A:J.</span></div>
+                <div className="form-actions field-wide"><button type="submit" className="button button-primary" disabled={busy || !editorAllowed || !writeEnabled || !detail.permissionsAvailable || !canEditFollowup || detail.duplicateTicket || (Boolean(pendingCellWrite) && !pendingWrite)}>{busy ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />} {pendingWrite ? 'إعادة محاولة الطلب نفسه' : 'حفظ تغييرات المتابعة'}</button><span className="form-microcopy">تُرسل الحقول التي تغيّرت ومنحها الحساب فقط.</span></div>
               </form>
             )}
           </Panel>
@@ -309,7 +464,7 @@ export function ReviewDetailPage() {
               </div>
             ) : detail.callsAvailable === false ? null : <EmptyState icon={<History size={22} />} title="ما فيش محاولات مسجلة" description="ستظهر كل محاولة هنا بعد اتصال الخادم بقاعدة التشغيل." />}
           </Panel>
-          <div className="privacy-card"><ShieldAlert size={18} /><p><strong>حماية المصدر</strong><span>لا نستخدم رقم الصف كهوية، ولا نرسل إلا حقول المتابعة المعتمدة.</span></p></div>
+          <div className="privacy-card"><ShieldAlert size={18} /><p><strong>حماية المصدر</strong><span>لا نستخدم رقم الصف كهوية. الكتابة خلوية ومقيدة بالمنح، مع استثناء B والعناوين والصيغ.</span></p></div>
         </aside>
       </div>
     </div>
@@ -320,11 +475,11 @@ function ReadOnlyField({ label, value, mono, wide, icon }: { label: string; valu
   return <div className={`readonly-field ${wide ? 'field-wide' : ''}`}><span>{label}</span><strong className={mono ? 'mono-value' : ''}>{icon}{value || '—'}</strong></div>;
 }
 
-function ListSelect({ label, value, values, onChange }: { label: string; value: string; values: readonly string[]; onChange: (value: string) => void }) {
+function ListSelect({ label, value, values, onChange, disabled = false }: { label: string; value: string; values: readonly string[]; onChange: (value: string) => void; disabled?: boolean }) {
   const isLegacy = Boolean(value && !values.includes(value));
   return (
     <FormField label={label}>
-      <select value={value} onChange={(event) => onChange(event.target.value)}>
+      <select value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled}>
         <option value="">اختر…</option>
         {isLegacy && <option value={value} disabled>{value} — قيمة موجودة تحتاج مراجعة</option>}
         {values.map((item) => <option key={item} value={item}>{item}</option>)}

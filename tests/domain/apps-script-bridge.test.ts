@@ -64,6 +64,7 @@ test('read follows only the expected Googleusercontent redirect and validates th
     tabName: 'التقييمات السيئة',
     values: [Array(21).fill('')],
     displayValues: [Array(21).fill('')],
+    formulaFlags: [Array(21).fill(false)],
     rowsSeen: 0,
     writeEnabled: false,
   };
@@ -91,6 +92,7 @@ test('read accepts the boolean Apps Script write-gate state as enabled or disabl
       tabName: 'التقييمات السيئة',
       values: [Array(21).fill('')],
       displayValues: [Array(21).fill('')],
+      formulaFlags: [Array(21).fill(false)],
       rowsSeen: 0,
       writeEnabled,
     };
@@ -116,6 +118,7 @@ test('read rejects redirects to arbitrary hosts and mismatched spreadsheet paylo
     tabName: 'التقييمات السيئة',
     values: [Array(21).fill('')],
     displayValues: [Array(21).fill('')],
+    formulaFlags: [Array(21).fill(false)],
     rowsSeen: 0,
     writeEnabled: false,
   }), { status: 200 });
@@ -174,9 +177,13 @@ test('write follows a safe response redirect with GET and never replays POST', a
   ]);
 });
 
-test('write rejects attempts to touch A:J, mismatched snapshots, and malformed ticket IDs locally', () => {
+test('write allows safe individual cells across A:U but rejects B, invalid dates, formulas, and invalid numeric types', () => {
+  assert.doesNotThrow(() => buildSignedWriteRequest(config, {
+    ...request, expectedDisplayValues: { A: 'قديم', H: '4', J: 'قديم' },
+    desiredValues: { A: '2026-12-17T00:00:00.000Z', H: 5, J: null },
+  }));
   assert.throws(() => buildSignedWriteRequest(config, {
-    ...request, expectedDisplayValues: { A: '' }, desiredValues: { A: 'changed' },
+    ...request, expectedDisplayValues: { B: '' }, desiredValues: { B: 'changed' },
   }), /sheets_payload_invalid/);
   assert.throws(() => buildSignedWriteRequest(config, {
     ...request, expectedDisplayValues: { L: '' }, desiredValues: { M: 'غير مسموح' },
@@ -187,6 +194,18 @@ test('write rejects attempts to touch A:J, mismatched snapshots, and malformed t
   assert.throws(() => buildSignedWriteRequest(config, {
     ...request, desiredValues: { K: 'not-a-date' }, expectedDisplayValues: { K: '' },
   }), /sheets_payload_invalid/);
+  assert.throws(() => buildSignedWriteRequest(config, {
+    ...request, desiredValues: { J: '2026-12-17' }, expectedDisplayValues: { J: '' },
+  }), /sheets_payload_invalid/);
+  assert.throws(() => buildSignedWriteRequest(config, {
+    ...request, desiredValues: { A: '2026-02-30T00:00:00.000Z' }, expectedDisplayValues: { A: '' },
+  }), /sheets_payload_invalid/);
+  assert.throws(() => buildSignedWriteRequest(config, {
+    ...request, desiredValues: { C: '=1+1' }, expectedDisplayValues: { C: '' },
+  }), /sheets_payload_invalid/);
+  assert.throws(() => buildSignedWriteRequest(config, {
+    ...request, desiredValues: { H: '5' }, expectedDisplayValues: { H: '' },
+  }), /sheets_payload_invalid/);
 });
 
 test('write accepts a 3000-character baseline and rejects longer cell content', () => {
@@ -195,4 +214,19 @@ test('write accepts a 3000-character baseline and rejects longer cell content', 
   assert.throws(() => buildSignedWriteRequest(config, {
     ...longBaseline, expectedDisplayValues: { S: 'x'.repeat(3001) },
   }), /sheets_payload_invalid/);
+});
+
+test('write accepts a formula_cell rejection from Apps Script as a protected-cell response', async () => {
+  const formulaRequest: AppsScriptWriteRequest = {
+    ...request, expectedDisplayValues: { C: '' }, desiredValues: { C: 'new value' },
+  };
+  const fetcher: typeof fetch = async () => new Response(JSON.stringify({
+    ok: false,
+    requestId: formulaRequest.requestId,
+    ticketNumber: formulaRequest.ticketNumber,
+    error: { code: 'formula_cell' },
+  }), { status: 200 });
+  const result = await writeAppsScriptCells(config, formulaRequest, fetcher, { now: 1_797_534_316_000, nonce });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.error.code, 'formula_cell');
 });

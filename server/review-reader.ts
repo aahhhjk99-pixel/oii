@@ -1,4 +1,5 @@
 import { assessContactSla } from '../src/domain/sla';
+import { WRITABLE_SHEET_COLUMNS } from '../src/domain/sheet-permissions';
 import { inspectTicketIdentities, normalizeTicketNumber } from '../src/domain/tickets';
 import type { Review } from '../src/types';
 import {
@@ -50,6 +51,9 @@ export interface ReviewDataset {
   syncedAt: string;
   appsScriptWriteEnabled: boolean;
   followupDisplayValuesByTicket: Map<string, Record<string, string>>;
+  cellDisplayValuesByTicket: Map<string, Record<string, string>>;
+  cellEditValuesByTicket: Map<string, Record<string, string | number | boolean | null>>;
+  formulaColumnsByTicket: Map<string, string[]>;
 }
 
 export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: string | Date = new Date()): ReviewDataset {
@@ -58,9 +62,13 @@ export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: str
     || typeof payload.writeEnabled !== 'boolean'
     || !Array.isArray(payload.values)
     || !Array.isArray(payload.displayValues)
+    || !Array.isArray(payload.formulaFlags)
     || payload.values.length !== payload.displayValues.length
+    || payload.values.length !== payload.formulaFlags.length
     || payload.values.some((row) => !Array.isArray(row) || row.length !== SHEET_COLUMN_COUNT)
-    || payload.displayValues.some((row) => !Array.isArray(row) || row.length !== SHEET_COLUMN_COUNT)) {
+    || payload.displayValues.some((row) => !Array.isArray(row) || row.length !== SHEET_COLUMN_COUNT)
+    || payload.formulaFlags.some((row) => !Array.isArray(row) || row.length !== SHEET_COLUMN_COUNT
+      || row.some((flag) => typeof flag !== 'boolean'))) {
     throw new ReviewSheetError('sheet_payload_invalid');
   }
 
@@ -71,7 +79,7 @@ export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: str
   }
 
   const sourceRows = payload.values.slice(1)
-    .map((row, index) => ({ row, display: payload.displayValues[index + 1] }))
+    .map((row, index) => ({ row, display: payload.displayValues[index + 1], formulaFlags: payload.formulaFlags[index + 1] }))
     .filter(({ display }) => display.some((cell) => String(cell ?? '').trim() !== ''));
   const allRecords = sourceRows.map(({ row, display }) => mapReviewRow(row, display, now));
 
@@ -82,12 +90,26 @@ export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: str
     return ticket !== null && !duplicates.has(ticket);
   });
   const followupDisplayValuesByTicket = new Map<string, Record<string, string>>();
-  for (const { display } of sourceRows) {
+  const cellDisplayValuesByTicket = new Map<string, Record<string, string>>();
+  const cellEditValuesByTicket = new Map<string, Record<string, string | number | boolean | null>>();
+  const formulaColumnsByTicket = new Map<string, string[]>();
+  for (const { row, display, formulaFlags } of sourceRows) {
     const ticket = normalizeTicketNumber(display[1] ?? '');
     if (!ticket || duplicates.has(ticket)) continue;
     followupDisplayValuesByTicket.set(ticket, Object.fromEntries(
       display.slice(10, 21).map((value, index) => [String.fromCharCode(75 + index), String(value ?? '')]),
     ));
+    cellDisplayValuesByTicket.set(ticket, Object.fromEntries(WRITABLE_SHEET_COLUMNS.map((column) => [
+      column, String(display[column.charCodeAt(0) - 65] ?? ''),
+    ])));
+    cellEditValuesByTicket.set(ticket, Object.fromEntries(WRITABLE_SHEET_COLUMNS.map((column) => {
+      const value = row[column.charCodeAt(0) - 65];
+      const safeValue = value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString()
+        : typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null;
+      return [column, safeValue];
+    })));
+    formulaColumnsByTicket.set(ticket, WRITABLE_SHEET_COLUMNS.filter((column) =>
+      formulaFlags?.[column.charCodeAt(0) - 65] === true));
   }
 
   const rowsSeen = allRecords.length;
@@ -102,6 +124,9 @@ export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: str
     syncedAt: now instanceof Date ? now.toISOString() : new Date(now).toISOString(),
     appsScriptWriteEnabled: payload.writeEnabled,
     followupDisplayValuesByTicket,
+    cellDisplayValuesByTicket,
+    cellEditValuesByTicket,
+    formulaColumnsByTicket,
   };
 }
 

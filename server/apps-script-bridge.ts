@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { isValidIsoUtcDateTime, WRITABLE_SHEET_COLUMNS } from '../src/domain/sheet-permissions';
 
 export const NAWRAS_SPREADSHEET_ID = '1bxM1mvxoSVPnGprzkQt4nQKJyG9IGg2sHvLzQ0wiEJQ';
 export const NAWRAS_REVIEW_TAB = 'التقييمات السيئة';
@@ -7,7 +8,7 @@ const MAX_CLOCK_SKEW_MS = 120_000;
 const MAX_RESPONSE_BYTES = 25 * 1024 * 1024;
 const MAX_WRITE_BODY_BYTES = 32 * 1024;
 const WEB_APP_PATH = /^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
-const WRITE_COLUMNS = new Set(['K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U']);
+const WRITE_COLUMNS = new Set<string>(WRITABLE_SHEET_COLUMNS);
 
 export type SheetsBridgeErrorCode =
   | 'sheets_not_configured'
@@ -27,6 +28,8 @@ export interface AppsScriptReadPayload {
   tabName: string;
   values: unknown[][];
   displayValues: string[][];
+  /** Per-cell formula-presence metadata only; formula expressions are never exposed. */
+  formulaFlags: boolean[][];
   rowsSeen: number;
   writeEnabled: boolean;
 }
@@ -49,6 +52,7 @@ export type AppsScriptWriteErrorCode =
   | 'write_conflict'
   | 'writes_disabled'
   | 'invalid_write_request'
+  | 'formula_cell'
   | 'write_failed';
 
 export type AppsScriptWriteResult =
@@ -270,9 +274,14 @@ function validateWriteRequest(request: AppsScriptWriteRequest): void {
   }
   if (Object.entries(request.desiredValues).some(([column, value]) => {
     if (typeof value === 'string' && value.length > 3000) return true;
+    if (typeof value === 'string' && /^\s*=/.test(value)) return true;
     if (column === 'K' && value !== null && value !== ''
-      && (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)
-        || !Number.isFinite(Date.parse(value)))) return true;
+      && (typeof value !== 'string' || !isValidIsoUtcDateTime(value))) return true;
+    if ((column === 'A' || column === 'J') && value !== null
+      && (typeof value !== 'string' || !isValidIsoUtcDateTime(value))) return true;
+    if (column === 'H' && value !== null && (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 5)) return true;
+    if (column === 'I' && value !== null && (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 1_000_000_000)) return true;
+    if (!['H', 'I'].includes(column) && value !== null && typeof value !== 'string') return true;
     return false;
   })) {
     throw new SheetsBridgeError('sheets_payload_invalid');
@@ -310,14 +319,19 @@ function isReadPayload(value: unknown): value is AppsScriptReadPayload {
     || typeof payload.writeEnabled !== 'boolean'
     || !Array.isArray(payload.values)
     || !Array.isArray(payload.displayValues)
+    || !Array.isArray(payload.formulaFlags)
     || payload.values.length !== payload.displayValues.length
+    || payload.values.length !== payload.formulaFlags.length
     || !Number.isInteger(payload.rowsSeen)
     || (payload.rowsSeen ?? -1) < 0) return false;
 
   return payload.values.every((row, index) => Array.isArray(row)
     && row.length === SHEET_COLUMN_COUNT
     && Array.isArray(payload.displayValues?.[index])
-    && payload.displayValues[index]?.length === SHEET_COLUMN_COUNT);
+    && payload.displayValues[index]?.length === SHEET_COLUMN_COUNT
+    && Array.isArray(payload.formulaFlags?.[index])
+    && payload.formulaFlags[index]?.length === SHEET_COLUMN_COUNT
+    && payload.formulaFlags[index]?.every((flag) => typeof flag === 'boolean'));
 }
 
 function isWriteResult(value: unknown, request: AppsScriptWriteRequest): value is AppsScriptWriteResult {
@@ -335,7 +349,7 @@ function isWriteResult(value: unknown, request: AppsScriptWriteRequest): value i
   if (result.ok !== false || !result.error || typeof result.error !== 'object') return false;
   const failure = result as Extract<AppsScriptWriteResult, { ok: false }>;
   const knownCodes: AppsScriptWriteErrorCode[] = [
-    'duplicate_ticket_number', 'ticket_not_found', 'write_conflict', 'writes_disabled', 'invalid_write_request', 'write_failed',
+    'duplicate_ticket_number', 'ticket_not_found', 'write_conflict', 'writes_disabled', 'invalid_write_request', 'formula_cell', 'write_failed',
   ];
   return (failure.requestId === undefined || failure.requestId === request.requestId)
     && (failure.ticketNumber === undefined || failure.ticketNumber === request.ticketNumber)

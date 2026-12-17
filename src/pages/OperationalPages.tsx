@@ -151,10 +151,11 @@ export function ReportsPage() {
 
 export function AuditPage() {
   const { session } = useAuth();
-  const { data, error, loading, refresh } = useRefreshable<{ items: AuditEvent[] }>('/api/audit?limit=100', session?.access_token);
+  const { data, error, loading, refresh } = useRefreshable<{ items: AuditEvent[]; columnPermissionAuditAvailable?: boolean }>('/api/audit?limit=100', session?.access_token);
   return (
     <div className="page-stack">
       <PageHeading eyebrow="تتبع العمليات" title="سجل التدقيق" description="سجل قراءة فقط؛ لا يوجد في النظام مسار لتعديل أحداث التدقيق أو حذفها." action={<button className="button button-outline" onClick={refresh}><RefreshCw size={16} /> تحديث</button>} />
+      {data?.columnPermissionAuditAvailable === false && <Notice title="سجل منح الأعمدة غير متاح" tone="warning">لم يُفعّل بعد مخطط سجل الصلاحيات في قاعدة التشغيل؛ لن نعرض هذه الأحداث على أنها موجودة.</Notice>}
       {loading ? <Panel><LoadingState label="جاري تحميل سجل التدقيق" /></Panel> : error ? <ServiceUnavailable error={error} subject="سجل التدقيق" /> : data?.items.length ? (
         <div className="table-panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>الوقت</th><th>المستخدم</th><th>العملية</th><th>الموضوع</th><th>الحقول المتغيرة</th><th>النتيجة</th></tr></thead><tbody>
           {data.items.map((event) => <tr key={event.audit_event_id}><td>{formatArabicDate(event.created_at, true)}</td><td>{event.actor_name || 'النظام'}</td><td>{auditLabel(event.event_type)}</td><td>{event.ticket_number ? `تذكرة ${event.ticket_number}` : event.subject_type === 'user' ? `حساب ${event.subject_user_id?.slice(0, 8) || ''}` : 'تشغيل'}</td><td>{event.changed_columns.length ? event.changed_columns.join('، ') : '—'}</td><td><StatusBadge value={event.outcome === 'success' ? 'نجاح' : event.outcome === 'failure' ? 'فشل' : event.outcome === 'conflict' ? 'تعارض' : 'معلومة'} /></td></tr>)}
@@ -175,6 +176,29 @@ export function UsersPage() {
   const [formError, setFormError] = useState('');
   const [notice, setNotice] = useState('');
   const [pendingId, setPendingId] = useState('');
+  const [selectedPermissionUserId, setSelectedPermissionUserId] = useState('');
+  const [permissionData, setPermissionData] = useState<{ implicit: boolean; columns: Array<{ column: string; label: string; granted: boolean }> } | null>(null);
+  const [permissionLoading, setPermissionLoading] = useState(false);
+  const [permissionError, setPermissionError] = useState('');
+  const [permissionRevision, setPermissionRevision] = useState(0);
+  const [permissionBusyColumn, setPermissionBusyColumn] = useState('');
+
+  useEffect(() => {
+    if (!selectedPermissionUserId) {
+      setPermissionData(null);
+      setPermissionError('');
+      return;
+    }
+    let active = true;
+    setPermissionLoading(true);
+    setPermissionError('');
+    void apiFetch<{ implicit: boolean; columns: Array<{ column: string; label: string; granted: boolean }> }>(
+      `/api/users/${encodeURIComponent(selectedPermissionUserId)}/column-permissions`, session?.access_token,
+    ).then((result) => { if (active) setPermissionData(result); })
+      .catch((reason) => { if (active) { setPermissionData(null); setPermissionError(reason instanceof Error ? reason.message : 'تعذر تحميل منح الأعمدة.'); } })
+      .finally(() => { if (active) setPermissionLoading(false); });
+    return () => { active = false; };
+  }, [selectedPermissionUserId, session?.access_token, permissionRevision]);
 
   async function createUser(event: FormEvent) {
     event.preventDefault(); setBusy(true); setFormError(''); setNotice('');
@@ -196,6 +220,21 @@ export function UsersPage() {
       setNotice(result.message); refresh();
     } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'تعذر تحديث الحساب.'); }
     finally { setPendingId(''); }
+  }
+
+  async function toggleColumnGrant(column: string, granted: boolean) {
+    if (!selectedPermissionUserId || permissionBusyColumn) return;
+    setPermissionBusyColumn(column); setPermissionError(''); setNotice('');
+    try {
+      const result = await apiFetch<{ message: string }>(
+        `/api/users/${encodeURIComponent(selectedPermissionUserId)}/column-permissions`, session?.access_token,
+        { method: 'PUT', body: JSON.stringify({ column, granted }) },
+      );
+      setNotice(result.message);
+      setPermissionRevision((value) => value + 1);
+    } catch (reason) {
+      setPermissionError(reason instanceof Error ? reason.message : 'تعذر حفظ منحة العمود.');
+    } finally { setPermissionBusyColumn(''); }
   }
 
   return (
@@ -220,10 +259,22 @@ export function UsersPage() {
               {data.items.map((user) => <article className="user-row" key={user.userId}>
                 <span className="user-avatar user-avatar-large"><UserRound size={18} /></span>
                 <div className="user-row-main"><strong>{user.fullName}</strong><small dir="ltr">{user.email}</small><div className="user-row-tags"><StatusBadge value={roleLabels[user.role]} /><StatusBadge value={user.isActive ? 'نشط' : 'معطل'} /></div></div>
+                {user.role !== 'system_admin' && <button className="button button-small button-outline" onClick={() => setSelectedPermissionUserId((current) => current === user.userId ? '' : user.userId)}>{selectedPermissionUserId === user.userId ? 'إخفاء الأعمدة' : 'صلاحيات الأعمدة'}</button>}
                 <button className={`button button-small ${user.isActive ? 'button-outline' : 'button-primary'}`} disabled={pendingId === user.userId || user.role === 'system_admin' || user.userId === profile?.userId} onClick={() => void toggleActive(user)}>{pendingId === user.userId ? '...' : user.isActive ? 'تعطيل' : 'تفعيل'}</button>
               </article>)}
             </div>
           ) : <EmptyState icon={<Users size={22} />} title="لا توجد حسابات ظاهرة" description="يظهر الحساب بعد توصيل قاعدة التشغيل." />}
+          {selectedPermissionUserId && <div className="column-permissions-panel">
+            <h3>منح الكتابة لكل عمود</h3>
+            <p className="form-microcopy">الحساب المحدد: {data?.items.find((user) => user.userId === selectedPermissionUserId)?.fullName || '—'}. الخلايا ذات الصيغ تبقى محمية دائماً.</p>
+            {permissionError && <Notice title="تعذر تحديث صلاحيات الأعمدة" tone="danger">{permissionError}</Notice>}
+            {permissionLoading ? <LoadingState label="جاري تحميل المنح" /> : permissionData ? permissionData.implicit ? <Notice title="صلاحية ضمنية" tone="info">هذا الحساب مدير نظام؛ صلاحياته لا تُدار بمنح منفصلة.</Notice> : <div className="column-permission-grid">
+              {permissionData.columns.map((item) => <label className="column-permission-item" key={item.column}>
+                <input type="checkbox" checked={item.granted} disabled={Boolean(permissionBusyColumn)} onChange={(event) => void toggleColumnGrant(item.column, event.target.checked)} />
+                <span><strong>{item.column} · {item.label}</strong><small>{permissionBusyColumn === item.column ? 'جاري الحفظ…' : item.granted ? 'ممنوح، ما لم تكن الخلية صيغة' : 'غير ممنوح'}</small></span>
+              </label>)}
+            </div> : !permissionError ? <Notice title="منح الأعمدة غير متاح" tone="warning">تأكد من إعداد مخطط الصلاحيات قبل تغيير أي منحة.</Notice> : null}
+          </div>}
         </Panel>
       </div>
     </div>
@@ -294,14 +345,14 @@ export function SettingsPage() {
           <div className="form-actions"><button className="button button-outline" onClick={() => void verifyReadOnlySource()} disabled={!config?.sheetsReadConfigured || verifyBusy}>{verifyBusy ? 'جاري الاختبار…' : 'اختبار قراءة فقط'}</button><span className="form-microcopy">لا يكتب الاختبار إلى الشيت؛ يحفظ فقط حالة التشغيل والتدقيق في Supabase.</span></div>
           {verification && <Notice title="تم اختبار القراءة" tone="success">تمت قراءة {formatNumber(verification.rowsSeen)} صفوف؛ قُبل {formatNumber(verification.rowsAccepted)} واستُبعد {formatNumber(verification.rowsRejected)} للمراجعة. التذاكر المكررة: {formatNumber(verification.duplicateTickets.length)}، والصفوف بلا رقم: {formatNumber(verification.missingTicketCount)}. لا كتابة.</Notice>}
           {verifyError && <Notice title="فشل اختبار القراءة" tone="danger">{verifyError}</Notice>}
-          <div className="setting-info-box"><strong>نطاق الكتابة المصرّح به</strong><p>التفويض Google واسع تقنياً، لكن جسر التطبيق يثبت ملفاً وتبويباً بعينهما، ويحد الكتابة المنطقية إلى خلايا K:U المطلوبة فقط. A:J للعرض فقط؛ لا حذف أو إدراج أو نقل صفوف ولا إعادة كتابة صف كامل. لن يُجرى اختبار يغيّر الشيت الأصلي.</p></div>
+          <div className="setting-info-box"><strong>نطاق الكتابة المصرّح به</strong><p>التفويض Google واسع تقنياً، لكن جسر التطبيق يثبت ملفاً وتبويباً بعينهما. النطاق المنطقي هو خلايا البيانات A وC:U، مع استثناء B والصف الأول وأي خلية تحتوي صيغة. لا حذف أو إدراج أو نقل صفوف ولا إعادة كتابة صف كامل. الاختبارات معزولة فقط.</p></div>
           <div className="setting-status-row"><span className={`setting-status-icon ${data?.sheetsSupabaseWriteEnabled ? 'setting-purple' : 'setting-locked'}`}><ShieldCheck size={20} /></span><div><strong>بوابة Supabase</strong><small>إعداد التطبيق المستقل في قاعدة التشغيل.</small></div><StatusBadge value={data?.sheetsSupabaseWriteEnabled ? 'مفتوحة' : 'مغلقة'} /></div>
           <div className="setting-status-row"><span className={`setting-status-icon ${data?.sheetsAppsScriptWriteEnabled === true ? 'setting-purple' : 'setting-locked'}`}><LockKeyhole size={20} /></span><div><strong>بوابة Apps Script</strong><small>حالة المفتاح المستقل كما أعادها GET الموقّع؛ «غير متحققة» تعني أن قراءتها تعذرت.</small></div><StatusBadge value={data?.sheetsAppsScriptWriteEnabled === true ? 'مفتوحة' : data?.sheetsAppsScriptWriteEnabled === false ? 'مغلقة' : 'غير متحققة'} /></div>
-          <div className="setting-status-row setting-write-row"><span className={`setting-status-icon ${data?.sheetsWriteEnabled ? 'setting-purple' : 'setting-locked'}`}><LockKeyhole size={20} /></span><div><strong>{data?.sheetsWriteEnabled ? 'كتابة K:U مفعّلة — البوابتان مفتوحتان' : 'كتابة K:U متوقفة — يلزم فتح البوابتين'}</strong><small>{data?.sheetsWriteEnabled ? 'تظل محكومة بخط الأساس والتذاكر الفريدة والتدقيق.' : 'يُرفض كل تحديث إلى الشيت إذا أُغلقت أي بوابة أو تعذر التحقق منها.'}</small></div><StatusBadge value={data?.sheetsWriteEnabled ? 'مفعّلة' : 'متوقفة'} /></div>
+          <div className="setting-status-row setting-write-row"><span className={`setting-status-icon ${data?.sheetsWriteEnabled ? 'setting-purple' : 'setting-locked'}`}><LockKeyhole size={20} /></span><div><strong>{data?.sheetsWriteEnabled ? 'بوابة الكتابة العامة مفعّلة' : 'بوابة الكتابة العامة متوقفة'}</strong><small>الصلاحيات تفصل الأعمدة لكل حساب، وتظل الخلايا ذات الصيغ والعمود B محمية.</small></div><StatusBadge value={data?.sheetsWriteEnabled ? 'مفعّلة' : 'متوقفة'} /></div>
           <div className="form-actions"><button className={data?.sheetsSupabaseWriteEnabled ? 'button button-outline' : 'button button-primary'} onClick={() => void toggleSheetWrites()} disabled={!data || writeBusy || (!data.sheetsSupabaseWriteEnabled && (!config?.sheetsReadConfigured || data.sheetsAppsScriptWriteEnabled !== true))}>{writeBusy ? 'جاري التحقق والحفظ…' : data?.sheetsSupabaseWriteEnabled ? 'إيقاف بوابة Supabase' : 'تفعيل الكتابة بعد تحقق البوابتين'}</button><span className="form-microcopy">هذا الزر يغيّر بوابة التطبيق فقط؛ لا يغيّر Apps Script ولا يكتب اختباراً على الشيت.</span></div>
           {writeMessage && <Notice title="تغير إعداد الكتابة" tone="success">{writeMessage}</Notice>}
           {writeError && <Notice title="تعذر تغيير إعداد الكتابة" tone="danger">{writeError}</Notice>}
-          <div className="setting-info-box"><strong>حالة Apps Script</strong><p>الربط قائم بالإصدار 2 على النشر الثابت. لا تنشئ نشرًا جديداً ما لم يُطلب تحديث السكربت. بوابة Apps Script المستقلة هي <code>NAWRAS_SHEETS_WRITE_ENABLED</code> في Script Properties؛ لا تُعرض قيم الأسرار أو رموز HMAC هنا. يظل جسر التطبيق مثبتاً على الشيت والتبويب المعتمدين ويكتب خلايا منفردة في K:U فقط.</p></div>
+          <div className="setting-info-box"><strong>حالة Apps Script</strong><p>تعديلات الجسر الحالية محلية ولم تُحدّث النسخة المنشورة. لا تُفعّل الكتابة أو تنشر التطبيق قبل نجاح الاختبارات المعزولة ومراجعة تحديث السكربت. بوابة Apps Script المستقلة هي <code>NAWRAS_SHEETS_WRITE_ENABLED</code> في Script Properties؛ لا تُعرض قيم الأسرار أو رموز HMAC هنا. يثبت الجسر الشيت والتبويب ويكتب خلايا منفردة في A وC:U فقط، مع فحص الصيغ مباشرة قبل الكتابة.</p></div>
           <p className="settings-note">{data?.note || 'لا يظهر أي سر أو رابط حساس في هذه الصفحة.'}</p>
         </Panel>
         <Panel title="قاعدة التشغيل" subtitle="Supabase للحسابات وسجل الاتصالات والتدقيق والمزامنة فقط.">
@@ -311,7 +362,7 @@ export function SettingsPage() {
         </Panel>
       </div>
       <Panel title="سياسة المزامنة" className="sync-policy-panel">
-        <ol className="sync-policy-list"><li><span>1</span>قراءة المصدر والتحقق من تفرّد رقم التذكرة.</li><li><span>2</span>إيقاف التحديث عند وجود رقم مكرر أو تعارض خلايا.</li><li><span>3</span>الكتابة المعتمدة تقتصر على الخلايا المتغيرة في K:U فقط.</li><li><span>4</span>تسجيل النتيجة والفاعل والقيم السابقة والجديدة في سجل التدقيق.</li></ol>
+        <ol className="sync-policy-list"><li><span>1</span>قراءة المصدر والتحقق من تفرّد رقم التذكرة.</li><li><span>2</span>إيقاف التحديث عند وجود رقم مكرر أو تعارض خلايا.</li><li><span>3</span>الكتابة المعتمدة خلوية: A وC:U، باستثناء B والعناوين والصيغ؛ صلاحيات الأعمدة منفصلة لكل حساب.</li><li><span>4</span>تسجيل النتيجة والفاعل والقيم السابقة والجديدة في سجل التدقيق.</li></ol>
       </Panel>
     </div>
   );
@@ -331,7 +382,8 @@ function callLabel(value: string) {
 }
 function auditLabel(value: string) {
   const labels: Record<string, string> = {
-    user_created: 'إنشاء حساب', user_disabled: 'تعطيل حساب', user_role_changed: 'تغيير دور', call_logged: 'تسجيل اتصال',
+    user_created: 'إنشاء حساب', user_disabled: 'تعطيل حساب', user_role_changed: 'تغيير دور',
+    column_permission_granted: 'منح صلاحية عمود', column_permission_revoked: 'سحب صلاحية عمود', call_logged: 'تسجيل اتصال',
     followup_updated: 'تحديث متابعة', write_queued: 'إضافة تحديث معلّق', write_succeeded: 'نجاح كتابة',
     write_failed: 'فشل كتابة', write_conflict: 'تعارض كتابة', sync_started: 'بدء مزامنة', sync_succeeded: 'نجاح مزامنة',
     sync_failed: 'فشل مزامنة', notification_created: 'إنشاء تنبيه', setting_changed: 'تغيير إعداد', other: 'عملية أخرى',

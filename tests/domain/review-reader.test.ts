@@ -15,12 +15,13 @@ function payload(rows: Array<{ values: unknown[]; display: string[] }>): AppsScr
     tabName: NAWRAS_REVIEW_TAB,
     values: [Array.from(EXPECTED_REVIEW_HEADERS), ...rows.map((item) => item.values)],
     displayValues: [Array.from(EXPECTED_REVIEW_HEADERS), ...rows.map((item) => item.display)],
+    formulaFlags: [Array(21).fill(false), ...rows.map(() => Array(21).fill(false))],
     rowsSeen: rows.length,
     writeEnabled: false,
   };
 }
 
-test('maps columns A:U into read-only review fields and preserves formatted ticket identifiers', () => {
+test('maps columns A:U into review fields and preserves displayed identifiers beside raw edit values', () => {
   const record = row(
     ['2026-12-16T10:00:00.000Z', 7, 23, 'متجر النورس', 'توصيل', 'تأخر الطلب', 'موظف دعم', 1, 2, '2026-12-18T10:00:00.000Z', '', '', '', '', '', '', '', '', '', '', ''],
     ['16/12/2026', '0007', '0023', 'متجر النورس', 'توصيل', 'تأخر الطلب', 'موظف دعم', '1', '2', '18/12/2026', '', '', '', '', '', '', '', '', '', '', ''],
@@ -37,6 +38,14 @@ test('maps columns A:U into read-only review fields and preserves formatted tick
   assert.equal(result.records[0]?.arrivalTimeKnown, false);
   assert.deepEqual(result.followupDisplayValuesByTicket.get('0007'), {
     K: '', L: '', M: '', N: '', O: '', P: '', Q: '', R: '', S: '', T: '', U: '',
+  });
+  assert.deepEqual(result.cellDisplayValuesByTicket.get('0007'), {
+    A: '16/12/2026', C: '0023', D: 'متجر النورس', E: 'توصيل', F: 'تأخر الطلب', G: 'موظف دعم', H: '1', I: '2', J: '18/12/2026',
+    K: '', L: '', M: '', N: '', O: '', P: '', Q: '', R: '', S: '', T: '', U: '',
+  });
+  assert.deepEqual(result.cellEditValuesByTicket.get('0007'), {
+    A: '2026-12-16T10:00:00.000Z', C: 23, D: 'متجر النورس', E: 'توصيل', F: 'تأخر الطلب', G: 'موظف دعم',
+    H: 1, I: 2, J: '2026-12-18T10:00:00.000Z', K: '', L: '', M: '', N: '', O: '', P: '', Q: '', R: '', S: '', T: '', U: '',
   });
 });
 
@@ -69,4 +78,13 @@ test('reads the source whether the independent Apps Script write gate is enabled
     assert.equal(result.rowsSeen, 0);
     assert.equal(result.appsScriptWriteEnabled, writeEnabled);
   }
+});
+
+test('formula flags identify protected columns without carrying formula expressions', () => {
+  const record = row(['', 'T-3', 'ORDER-3'], ['', 'T-3', 'ORDER-3']);
+  const source = payload([record]);
+  source.formulaFlags[1]![2] = true;
+  const result = parseReviewSheetPayload(source);
+  assert.deepEqual(result.formulaColumnsByTicket.get('T-3'), ['C']);
+  assert.equal(result.cellEditValuesByTicket.get('T-3')?.C, 'ORDER-3');
 });

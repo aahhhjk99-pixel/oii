@@ -7,6 +7,10 @@ import { closeFollowup } from '../src/domain/followup';
 import { resolveUniqueTicket } from '../src/domain/tickets';
 import { SHEET_LISTS } from '../src/data/sheetLists';
 import { buildCellUpdates, FOLLOWUP_COLUMNS, type FollowupField } from '../src/domain/sheet-writes';
+import {
+  effectiveWritableColumns, isGeneralCellColumn, SHEET_COLUMN_LABELS, validateGeneralCellChanges,
+  WRITABLE_SHEET_COLUMNS,
+} from '../src/domain/sheet-permissions';
 import type { ConnectionStatus, ReviewRecord, ReviewStatus, SystemRole } from '../src/domain/types';
 import type { Review } from '../src/types';
 import { CALL_SCRIPT } from '../src/data/callScript';
@@ -48,6 +52,21 @@ const followupUpdateSchema = z.object({
     context.addIssue({ code: 'custom', message: 'يجب إرسال القيم السابقة لكل حقل متغير فقط.' });
   }
 });
+const generalCellUpdateSchema = z.object({
+  requestId: z.string().uuid(),
+  changes: z.record(z.string(), z.union([z.string().max(3000), z.number().finite(), z.null()])),
+  expectedValues: z.record(z.string(), z.string().max(3000).nullable()),
+}).strict().superRefine((value, context) => {
+  const changed = Object.keys(value.changes);
+  const expected = Object.keys(value.expectedValues);
+  if (changed.length === 0 || changed.length !== expected.length || changed.some((column) => !Object.hasOwn(value.expectedValues, column))) {
+    context.addIssue({ code: 'custom', message: 'يجب إرسال القيم السابقة لكل خلية متغيرة فقط.' });
+  }
+});
+const columnPermissionChangeSchema = z.object({
+  column: z.string(),
+  granted: z.boolean(),
+}).strict();
 const settingToggleSchema = z.object({ enabled: z.boolean() }).strict();
 
 const FORM_FIELD_TO_SHEET_FIELD = {
@@ -149,6 +168,25 @@ interface SheetsWriteGateStatus {
   sheetsSupabaseWriteEnabled: boolean;
   sheetsAppsScriptWriteEnabled: boolean | null;
   sheetsWriteEnabled: boolean;
+}
+
+async function writableColumnsForUser(
+  userId: string,
+  role: SystemRole,
+  formulaColumns: readonly string[] = [],
+): Promise<{ columns: string[]; available: boolean }> {
+  if (role === 'system_admin') {
+    return { columns: effectiveWritableColumns(role, [], formulaColumns), available: true };
+  }
+  try {
+    const { data, error } = await getAdminClient().from('user_column_write_grants')
+      .select('column_code').eq('user_id', userId).limit(20);
+    if (error) return { columns: [], available: false };
+    const granted = (data || []).map((row) => String(row.column_code));
+    return { columns: effectiveWritableColumns(role, granted, formulaColumns), available: true };
+  } catch {
+    return { columns: [], available: false };
+  }
 }
 
 async function getSheetsWriteGateStatus(options: { forceRefresh?: boolean } = {}): Promise<SheetsWriteGateStatus> {
@@ -270,6 +308,16 @@ function sameStringMap(left: Record<string, unknown>, right: Record<string, unkn
   const rightKeys = Object.keys(right).sort();
   return leftKeys.length === rightKeys.length
     && leftKeys.every((key, index) => key === rightKeys[index] && left[key] === right[key]);
+}
+
+function sameCellValueForVerify(current: unknown, desired: unknown, column: string): boolean {
+  if (desired === null) return current === null || current === '';
+  if (column === 'H' || column === 'I') return typeof current === 'number' && current === desired;
+  if ((column === 'A' || column === 'J') && typeof current === 'string' && typeof desired === 'string'
+    && Number.isFinite(Date.parse(current)) && Number.isFinite(Date.parse(desired))) {
+    return Date.parse(current) === Date.parse(desired);
+  }
+  return current === desired;
 }
 
 async function ensureReviewReceipt(ticketNumber: string, timestamp: string) {
@@ -546,10 +594,19 @@ apiRouter.get('/reviews/:ticketNumber', requireRoles(...roles), async (req, res)
     const review = dataset.records.find((item) => item.ticketNumber === resolution.record.ticketNumber);
     if (!review) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود.');
     const displayValues = dataset.followupDisplayValuesByTicket.get(review.ticketNumber);
-    if (!displayValues) return sendError(res, 409, 'write_baseline_unavailable', 'تعذر تحديد خلايا المتابعة بأمان؛ أعد قراءة التقييم.');
+    const cellValues = dataset.cellDisplayValuesByTicket.get(review.ticketNumber);
+    if (!displayValues || !cellValues) return sendError(res, 409, 'write_baseline_unavailable', 'تعذر تحديد خلايا التحديث بأمان؛ أعد قراءة التقييم.');
+    const formulaColumns = dataset.formulaColumnsByTicket.get(review.ticketNumber) || [];
+    const auth = authOf(req);
+    const access = await writableColumnsForUser(auth.userId, auth.profile.role, formulaColumns);
     return res.json({
       review,
       expectedValues: formValuesFromDisplay(displayValues),
+      cellValues,
+      cellEditValues: dataset.cellEditValuesByTicket.get(review.ticketNumber) || {},
+      editableColumns: access.columns,
+      formulaColumns,
+      permissionsAvailable: access.available,
       calls: [],
       callsAvailable: false,
       duplicateTicket: false,
@@ -578,6 +635,11 @@ apiRouter.post('/reviews/:ticketNumber/updates', requireRoles('system_admin', 'r
   const clientDesiredValues: Record<string, string | null> = Object.fromEntries(updates.map(({ column, value }) => [
     column, value === null || value === '' ? null : String(value),
   ]));
+  const columnAccess = await writableColumnsForUser(auth.userId, auth.profile.role);
+  if (!columnAccess.available) return sendError(res, 503, 'column_permissions_unavailable', 'تعذر التحقق من صلاحيات الأعمدة؛ لم نسجل طلباً ولم نكتب إلى الشيت.');
+  if (targetColumns.some((column) => !columnAccess.columns.includes(column))) {
+    return sendError(res, 403, 'column_permission_required', 'حسابك لا يملك منحة صريحة لكل أعمدة المتابعة المطلوبة.');
+  }
 
   try {
     const admin = getAdminClient();
@@ -615,6 +677,10 @@ apiRouter.post('/reviews/:ticketNumber/updates', requireRoles('system_admin', 'r
     const review = dataset.records.find((item) => item.ticketNumber === resolution.record.ticketNumber);
     const currentDisplayValues = dataset.followupDisplayValuesByTicket.get(ticketNumber);
     if (!review || !currentDisplayValues) return sendError(res, 409, 'write_baseline_unavailable', 'تعذر تحديد خلايا المتابعة بأمان.');
+    const formulaColumns = dataset.formulaColumnsByTicket.get(ticketNumber) || [];
+    if (targetColumns.some((column) => formulaColumns.includes(column))) {
+      return sendError(res, 409, 'formula_cell_protected', 'إحدى الخلايا المطلوبة تحتوي صيغة؛ لم نضعها في الطابور ولم نرسل كتابة.');
+    }
 
     const requestedStatus = parsed.data.changes.followupStatus;
     const action = requestedStatus === 'مغلق'
@@ -737,6 +803,13 @@ apiRouter.post('/reviews/:ticketNumber/updates', requireRoles('system_admin', 'r
       expectedDisplayValues: priorValues,
       desiredValues,
     };
+    const latestAccess = await writableColumnsForUser(auth.userId, auth.profile.role, formulaColumns);
+    if (!latestAccess.available || targetColumns.some((column) => !latestAccess.columns.includes(column))) {
+      await admin.from('pending_sheet_writes').update({
+        status: 'failed', last_error_code: 'COLUMN_PERMISSION_REVOKED', updated_at: new Date().toISOString(),
+      }).eq('request_id', requestId);
+      return sendError(res, latestAccess.available ? 403 : 503, 'column_permission_required', 'صلاحية العمود لم تعد متاحة؛ لم نرسل الكتابة إلى Apps Script.');
+    }
     let bridgeResult;
     try {
       bridgeResult = await writeAppsScriptCells({
@@ -824,6 +897,164 @@ apiRouter.post('/reviews/:ticketNumber/updates', requireRoles('system_admin', 'r
     if (error instanceof SheetsBridgeError) return sendError(res, 503, error.code, 'تعذر الاتصال بجسر Sheets؛ لم نؤكد اكتمال التحديث.');
     if (error instanceof ReviewSheetError) return sendSheetReadError(res, error);
     return sendError(res, 503, 'followup_write_unavailable', 'تعذر إكمال تحديث المتابعة أو تسجيله؛ لم نعتبره ناجحاً.');
+  }
+});
+apiRouter.post('/reviews/:ticketNumber/cells', requireRoles('system_admin', 'review_agent', 'quality_manager'), async (req, res) => {
+  const parsed = generalCellUpdateSchema.safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_cell_update', 'بيانات الخلايا أو القيم السابقة غير مكتملة.');
+  const ticketNumber = String(req.params.ticketNumber || '').trim();
+  if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+
+  let updates;
+  try { updates = validateGeneralCellChanges(parsed.data.changes); }
+  catch (error) { return sendError(res, 400, 'invalid_cell_update', error instanceof Error ? error.message : 'بيانات الخلايا غير صالحة.'); }
+  if (updates.some(({ column }) => !isGeneralCellColumn(column))) {
+    return sendError(res, 400, 'invalid_cell_update', 'هذا المسار لا يقبل إلا الأعمدة A وC:J.');
+  }
+  const requestId = parsed.data.requestId;
+  const auth = authOf(req);
+  const targetColumns = updates.map(({ column }) => column);
+  const clientExpectedValues: Record<string, string> = Object.fromEntries(targetColumns.map((column) => [
+    column, parsed.data.expectedValues[column] ?? '',
+  ]));
+  const clientDesiredValues: Record<string, string | number | null> = Object.fromEntries(updates.map(({ column, value }) => [column, value]));
+  const initialAccess = await writableColumnsForUser(auth.userId, auth.profile.role);
+  if (!initialAccess.available) return sendError(res, 503, 'column_permissions_unavailable', 'تعذر التحقق من صلاحيات الأعمدة؛ لم نسجل طلباً ولم نكتب إلى الشيت.');
+  if (targetColumns.some((column) => !initialAccess.columns.includes(column))) {
+    return sendError(res, 403, 'column_permission_required', 'لا يملك حسابك منحة صريحة لكل الأعمدة المطلوبة.');
+  }
+
+  try {
+    const admin = getAdminClient();
+    const { data: existing, error: existingError } = await admin.from('pending_sheet_writes')
+      .select('request_id,ticket_number,target_columns,previous_values,desired_values,status,attempt_count,requested_by,updated_at')
+      .eq('request_id', requestId).maybeSingle();
+    if (existingError) return sendError(res, 503, 'write_queue_unavailable', 'تعذر قراءة سجل التحديث؛ لم نكتب إلى الشيت.');
+    if (existing && (existing.ticket_number !== ticketNumber || existing.requested_by !== auth.userId
+      || !sameStringMap(existing.previous_values || {}, clientExpectedValues)
+      || !sameStringMap(existing.desired_values || {}, clientDesiredValues)
+      || [...(existing.target_columns || [])].sort().join(',') !== [...targetColumns].sort().join(','))) {
+      return sendError(res, 409, 'request_id_reused', 'معرّف الطلب مرتبط بتغيير مختلف؛ أعد تحميل البيانات ثم أنشئ طلباً جديداً.');
+    }
+    if (existing?.status === 'succeeded') return res.json({ status: 'succeeded', requestId, message: 'هذا التحديث محفوظ مسبقاً.' });
+    if (existing?.status === 'conflict') return sendError(res, 409, 'write_conflict', 'التحديث السابق متعارض؛ أعد تحميل التقييم قبل إنشاء طلب جديد.');
+    if (!(await sheetsWriteIsEnabled())) return sendError(res, 503, 'sheets_write_disabled', 'الكتابة إلى الشيت متوقفة حالياً.');
+
+    const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
+    if (dataset.appsScriptWriteEnabled !== true) return sendError(res, 503, 'apps_script_write_disabled', 'بوابة Apps Script مغلقة أو غير مؤكدة؛ لم نرسل كتابة.');
+    const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
+    if (!resolution.safe) {
+      return resolution.reason === 'duplicate_ticket_number'
+        ? sendError(res, 409, 'duplicate_ticket_number', 'رقم التذكرة مكرر في المصدر؛ أوقفنا الكتابة.')
+        : sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة فارغ.');
+    }
+    const review = dataset.records.find((item) => item.ticketNumber === resolution.record.ticketNumber);
+    const currentValues = dataset.cellDisplayValuesByTicket.get(ticketNumber);
+    const formulaColumns = dataset.formulaColumnsByTicket.get(ticketNumber) || [];
+    if (!review || !currentValues) return sendError(res, 409, 'write_baseline_unavailable', 'تعذر تحديد خلايا المصدر بأمان.');
+    if (targetColumns.some((column) => formulaColumns.includes(column))) {
+      if (existing) {
+        await admin.from('pending_sheet_writes').update({ status: 'conflict', last_error_code: 'FORMULA_CELL', updated_at: new Date().toISOString() }).eq('request_id', requestId);
+        await addAudit({ actorUserId: auth.userId, eventType: 'write_conflict', subjectType: 'review', ticketNumber, changedColumns: targetColumns, oldValues: existing.previous_values || {}, newValues: existing.desired_values || {}, outcome: 'conflict' });
+      }
+      return sendError(res, 409, 'formula_cell_protected', 'إحدى الخلايا المطلوبة تحتوي صيغة؛ لم نرسل كتابة إليها.');
+    }
+    const authorization = authorizeAction({ role: auth.profile.role, active: auth.profile.isActive }, 'followup.update', reviewActionContext(review));
+    if (!authorization.allowed) {
+      return authorization.reason === 'outside_quality_scope'
+        ? sendError(res, 403, 'quality_scope_restricted', 'يقتصر تحديث مدير الجودة على الحالات المصعّدة أو المتكررة.')
+        : sendError(res, 403, 'cell_update_forbidden', 'ليست لديك صلاحية تعديل خلايا المصدر.');
+    }
+
+    const priorValues: Record<string, string> = existing ? existing.previous_values as Record<string, string> : clientExpectedValues;
+    const desiredValues: Record<string, string | number | null> = existing ? existing.desired_values as Record<string, string | number | null> : clientDesiredValues;
+    const staleColumns = existing ? [] : targetColumns.filter((column) => (clientExpectedValues[column] ?? '') !== (currentValues[column] ?? ''));
+    const now = new Date().toISOString();
+    await ensureReviewReceipt(ticketNumber, now);
+    if (!existing) {
+      const { data: inserted, error: insertError } = await admin.from('pending_sheet_writes').insert({
+        request_id: requestId, ticket_number: ticketNumber, target_columns: targetColumns,
+        previous_values: priorValues, desired_values: desiredValues,
+        status: staleColumns.length ? 'conflict' : 'pending', attempt_count: 0, requested_by: auth.userId,
+        last_error_code: staleColumns.length ? 'STALE_SOURCE' : null,
+      }).select('request_id').maybeSingle();
+      if (insertError || !inserted) return sendError(res, 503, 'write_queue_insert_failed', 'تعذر تسجيل طلب التعديل؛ لم نكتب إلى الشيت.');
+    }
+    if (staleColumns.length) {
+      await addAudit({ actorUserId: auth.userId, eventType: 'write_conflict', subjectType: 'review', ticketNumber, changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'conflict' });
+      return sendError(res, 409, 'write_conflict', 'تغيرت خلية أو أكثر منذ تحميل التقييم؛ أعد تحميل البيانات وراجعها.');
+    }
+    await addAudit({ actorUserId: auth.userId, eventType: 'write_queued', subjectType: 'review', ticketNumber, changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'info' });
+    if (!(await sheetsWriteIsEnabled())) {
+      await admin.from('pending_sheet_writes').update({ status: 'failed', last_error_code: 'SHEETS_WRITE_DISABLED', updated_at: new Date().toISOString() }).eq('request_id', requestId);
+      await addAudit({ actorUserId: auth.userId, eventType: 'write_failed', subjectType: 'review', ticketNumber, changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'failure' });
+      return sendError(res, 503, 'sheets_write_disabled', 'تم إغلاق بوابة الكتابة قبل الإرسال؛ بقي الطلب مسجلاً دون تغيير الشيت.');
+    }
+
+    const staleCutoff = new Date(Date.now() - 90_000).toISOString();
+    if (existing?.status === 'processing' && Date.parse(existing.updated_at) > Date.parse(staleCutoff)) {
+      return sendError(res, 409, 'write_in_progress', 'الطلب نفسه قيد المعالجة؛ انتظر ثم أعد المحاولة بالمعرّف نفسه.');
+    }
+    let claim = admin.from('pending_sheet_writes').update({ status: 'processing', attempt_count: Number(existing?.attempt_count || 0) + 1, last_error_code: null, updated_at: now }).eq('request_id', requestId);
+    claim = existing?.status === 'processing'
+      ? claim.eq('status', 'processing').lt('updated_at', staleCutoff)
+      : claim.in('status', ['pending', 'failed']);
+    const { data: claimed, error: claimError } = await claim.select('request_id').maybeSingle();
+    if (claimError || !claimed) return sendError(res, 409, 'write_in_progress', 'تعذر حجز طلب التعديل؛ لم نرسل كتابة جديدة.');
+
+    const latestAccess = await writableColumnsForUser(auth.userId, auth.profile.role, formulaColumns);
+    if (!latestAccess.available || targetColumns.some((column) => !latestAccess.columns.includes(column))) {
+      await admin.from('pending_sheet_writes').update({ status: 'failed', last_error_code: 'COLUMN_PERMISSION_REVOKED', updated_at: new Date().toISOString() }).eq('request_id', requestId);
+      await addAudit({ actorUserId: auth.userId, eventType: 'write_failed', subjectType: 'review', ticketNumber, changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'failure' });
+      return sendError(res, latestAccess.available ? 403 : 503, 'column_permission_required', 'لم تعد صلاحية كل الأعمدة المطلوبة متاحة؛ لم نرسل الكتابة.');
+    }
+
+    let bridgeResult;
+    try {
+      bridgeResult = await writeAppsScriptCells({ endpointUrl: GOOGLE_APPS_SCRIPT_URL, secret: GOOGLE_SHEETS_BRIDGE_HMAC_SECRET }, {
+        requestId, ticketNumber, expectedDisplayValues: priorValues, desiredValues,
+      });
+    } catch (error) {
+      await admin.from('pending_sheet_writes').update({ status: 'failed', last_error_code: 'SHEETS_BRIDGE_UNAVAILABLE', updated_at: new Date().toISOString() }).eq('request_id', requestId);
+      await addAudit({ actorUserId: auth.userId, eventType: 'write_failed', subjectType: 'review', ticketNumber, changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'failure' });
+      const code = error instanceof SheetsBridgeError ? error.code : 'sheets_bridge_unavailable';
+      return sendError(res, 503, code, 'تعذر تأكيد نتيجة الجسر؛ بقي الطلب محفوظاً لإعادة المحاولة الآمنة.');
+    }
+    if (!bridgeResult.ok) {
+      const conflict = ['write_conflict', 'duplicate_ticket_number', 'ticket_not_found', 'formula_cell'].includes(bridgeResult.error.code);
+      const errorCode = bridgeResult.error.code.toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 64);
+      await admin.from('pending_sheet_writes').update({ status: conflict ? 'conflict' : 'failed', last_error_code: errorCode, updated_at: new Date().toISOString() }).eq('request_id', requestId);
+      await addAudit({ actorUserId: auth.userId, eventType: conflict ? 'write_conflict' : 'write_failed', subjectType: 'review', ticketNumber, changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: conflict ? 'conflict' : 'failure' });
+      return sendError(res, conflict ? 409 : 503, errorCode.toLowerCase(), bridgeResult.error.code === 'formula_cell'
+        ? 'ظهرت صيغة في خلية مطلوبة؛ لم نكتب فوقها.' : 'رفض جسر Apps Script الطلب أو اكتشف تعارضاً؛ لم يستبدل قيمة مختلفة.');
+    }
+
+    let verifiedDataset: ReviewDataset;
+    try { verifiedDataset = await readReviewsFromAppsScript({ forceRefresh: true }); }
+    catch {
+      await admin.from('pending_sheet_writes').update({ status: 'failed', last_error_code: 'WRITE_VERIFY_FAILED', updated_at: new Date().toISOString() }).eq('request_id', requestId);
+      await addAudit({ actorUserId: auth.userId, eventType: 'write_failed', subjectType: 'review', ticketNumber, changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'failure' });
+      return sendError(res, 503, 'write_verify_failed', 'تعذر تأكيد التحديث بقراءة لاحقة؛ أعد المحاولة بالمعرّف نفسه.');
+    }
+    const verifiedResolution = resolveUniqueTicket(verifiedDataset.allRecords, ticketNumber);
+    const verifiedValues = verifiedResolution.safe ? verifiedDataset.cellDisplayValuesByTicket.get(ticketNumber) : undefined;
+    const verified = Boolean(verifiedValues) && targetColumns.every((column) => sameCellValueForVerify(
+      verifiedDataset.cellEditValuesByTicket.get(ticketNumber)?.[column], desiredValues[column], column,
+    ));
+    if (!verified) {
+      await admin.from('pending_sheet_writes').update({ status: 'conflict', last_error_code: 'WRITE_VERIFY_MISMATCH', updated_at: new Date().toISOString() }).eq('request_id', requestId);
+      await addAudit({ actorUserId: auth.userId, eventType: 'write_conflict', subjectType: 'review', ticketNumber, changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'conflict' });
+      return sendError(res, 409, 'write_verify_mismatch', 'لم تطابق القراءة اللاحقة القيم المطلوبة؛ أوقفنا أي إعادة كتابة تلقائية.');
+    }
+    await addAudit({ actorUserId: auth.userId, eventType: 'write_succeeded', subjectType: 'review', ticketNumber, changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'success' });
+    const { error: completeError } = await admin.from('pending_sheet_writes').update({ status: 'succeeded', last_error_code: null, updated_at: new Date().toISOString() }).eq('request_id', requestId);
+    if (completeError) return sendError(res, 503, 'write_status_unavailable', 'تم تأكيد الخلايا لكن تعذر إقفال سجل الطلب؛ أعد المحاولة بالمعرّف نفسه.');
+    return res.json({ status: 'succeeded', requestId, message: 'تم حفظ الخلايا المصرح بها والتحقق منها؛ لم نغيّر العمود B أو الصفوف كاملة.' });
+  } catch (error) {
+    if (error instanceof ServiceConfigurationError) return sendError(res, 503, 'service_not_configured', 'قاعدة التشغيل غير جاهزة؛ بقيت الكتابة مغلقة.');
+    if (error instanceof SheetsBridgeError) return sendError(res, 503, error.code, 'تعذر الاتصال بجسر Sheets أو التحقق من بياناته.');
+    if (error instanceof ReviewSheetError) return sendSheetReadError(res, error);
+    return sendError(res, 503, 'cell_write_unavailable', 'تعذر إكمال تحديث الخلايا أو تسجيله؛ لم نعتبره ناجحاً.');
   }
 });
 apiRouter.post('/reviews/:ticketNumber/calls', requireRoles('system_admin', 'review_agent', 'quality_manager'), (_req, res) => sendError(res, 503, 'calls_write_disabled', 'تسجيل الاتصالات غير متاح حتى تهيئة قاعدة التشغيل وموافقة منفصلة؛ لم يتم حفظ أي شيء.'));
@@ -943,17 +1174,40 @@ apiRouter.get('/calls', requireRoles('system_admin', 'company_manager', 'quality
 apiRouter.get('/audit', requireRoles('system_admin'), async (req, res) => {
   try {
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
-    const { data, error } = await getAdminClient().from('audit_events')
+    const admin = getAdminClient();
+    const { data, error } = await admin.from('audit_events')
       .select('audit_event_id,actor_user_id,event_type,subject_type,subject_user_id,ticket_number,changed_columns,old_values,new_values,outcome,created_at')
       .order('created_at', { ascending: false }).limit(limit);
     if (error) return sendError(res, 503, 'audit_unavailable', 'تعذر تحميل سجل التدقيق.');
-    const actorIds = [...new Set((data || []).flatMap((row) => [row.actor_user_id, row.subject_user_id]).filter((id): id is string => Boolean(id)))];
+    const { data: permissionEvents, error: permissionAuditError } = await admin.from('column_permission_events')
+      .select('permission_event_id,actor_user_id,subject_user_id,column_code,action,created_at')
+      .order('created_at', { ascending: false }).limit(limit);
+    const combined = [
+      ...(data || []),
+      ...(permissionEvents || []).map((event) => ({
+        audit_event_id: event.permission_event_id,
+        actor_user_id: event.actor_user_id,
+        event_type: event.action === 'granted' ? 'column_permission_granted' : 'column_permission_revoked',
+        subject_type: 'user' as const,
+        subject_user_id: event.subject_user_id,
+        ticket_number: null,
+        changed_columns: [event.column_code],
+        old_values: {},
+        new_values: {},
+        outcome: 'success',
+        created_at: event.created_at,
+      })),
+    ].sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at)).slice(0, limit);
+    const actorIds = [...new Set(combined.flatMap((row) => [row.actor_user_id, row.subject_user_id]).filter((id): id is string => Boolean(id)))];
     const names = new Map<string, string>();
     if (actorIds.length) {
-      const { data: users } = await getAdminClient().from('app_users').select('user_id,full_name').in('user_id', actorIds);
+      const { data: users } = await admin.from('app_users').select('user_id,full_name').in('user_id', actorIds);
       for (const user of users || []) names.set(user.user_id, user.full_name);
     }
-    return res.json({ items: (data || []).map((row) => ({ ...row, actor_name: row.actor_user_id ? names.get(row.actor_user_id) || 'مستخدم' : 'إعداد أولي' })) });
+    return res.json({
+      items: combined.map((row) => ({ ...row, actor_name: row.actor_user_id ? names.get(row.actor_user_id) || 'مستخدم' : 'إعداد أولي' })),
+      columnPermissionAuditAvailable: !permissionAuditError,
+    });
   } catch {
     return sendError(res, 503, 'audit_unavailable', 'قاعدة التدقيق غير متاحة.');
   }
@@ -972,6 +1226,71 @@ apiRouter.get('/users', requireRoles('system_admin'), async (_req, res) => {
     })) });
   } catch {
     return sendError(res, 503, 'users_unavailable', 'قاعدة الحسابات غير متاحة.');
+  }
+});
+
+apiRouter.get('/users/:id/column-permissions', requireRoles('system_admin'), async (req, res) => {
+  const targetId = z.string().uuid().safeParse(req.params.id);
+  if (!targetId.success) return sendError(res, 400, 'invalid_user_id', 'معرّف الحساب غير صالح.');
+  try {
+    const admin = getAdminClient();
+    const { data: target, error: userError } = await admin.from('app_users')
+      .select('user_id,role').eq('user_id', targetId.data).maybeSingle();
+    if (userError || !target) return sendError(res, 404, 'user_not_found', 'الحساب غير موجود.');
+    if (target.role === 'system_admin') {
+      return res.json({
+        implicit: true,
+        columns: WRITABLE_SHEET_COLUMNS.map((column) => ({ column, label: SHEET_COLUMN_LABELS[column], granted: true })),
+      });
+    }
+    const { data: grants, error: grantsError } = await admin.from('user_column_write_grants')
+      .select('column_code').eq('user_id', targetId.data).limit(20);
+    if (grantsError) return sendError(res, 503, 'column_permissions_unavailable', 'تعذر تحميل صلاحيات الأعمدة.');
+    const granted = new Set((grants || []).map((item) => item.column_code));
+    return res.json({
+      implicit: false,
+      columns: WRITABLE_SHEET_COLUMNS.map((column) => ({ column, label: SHEET_COLUMN_LABELS[column], granted: granted.has(column) })),
+    });
+  } catch {
+    return sendError(res, 503, 'column_permissions_unavailable', 'تعذر تحميل صلاحيات الأعمدة.');
+  }
+});
+
+apiRouter.put('/users/:id/column-permissions', requireRoles('system_admin'), async (req, res) => {
+  const parsed = columnPermissionChangeSchema.safeParse(req.body);
+  if (!parsed.success || !WRITABLE_SHEET_COLUMNS.some((column) => column === parsed.data?.column)) {
+    return sendError(res, 400, 'invalid_column_permission', 'العمود المطلوب خارج نطاق الأعمدة الآمنة.');
+  }
+  const targetId = z.string().uuid().safeParse(req.params.id);
+  if (!targetId.success) return sendError(res, 400, 'invalid_user_id', 'معرّف الحساب غير صالح.');
+  const actor = authOf(req);
+  try {
+    const admin = getAdminClient();
+    const { data: target, error: targetError } = await admin.from('app_users')
+      .select('user_id,role').eq('user_id', targetId.data).maybeSingle();
+    if (targetError || !target) return sendError(res, 404, 'user_not_found', 'الحساب غير موجود.');
+    if (target.role === 'system_admin') return sendError(res, 403, 'admin_permissions_implicit', 'صلاحيات مدير النظام شاملة تلقائياً ولا تعدّل من هذه الشاشة.');
+    const { data: changed, error } = await admin.rpc('set_user_column_write_grant', {
+      p_actor_user_id: actor.userId,
+      p_subject_user_id: targetId.data,
+      p_column_code: parsed.data.column,
+      p_granted: parsed.data.granted,
+    });
+    if (error) {
+      if (error.code === '42501') return sendError(res, 403, 'column_permission_forbidden', 'رفضت قاعدة التشغيل تغيير الصلاحية.');
+      return sendError(res, 503, 'column_permission_save_failed', 'تعذر حفظ المنحة أو سجل التدقيق معاً.');
+    }
+    const column = parsed.data.column as keyof typeof SHEET_COLUMN_LABELS;
+    return res.json({
+      ok: true,
+      changed: changed === true,
+      granted: parsed.data.granted,
+      message: changed === true
+        ? `تم ${parsed.data.granted ? 'منح' : 'سحب'} صلاحية «${SHEET_COLUMN_LABELS[column]}» وتسجيلها.`
+        : `الصلاحية لعمود «${SHEET_COLUMN_LABELS[column]}» كانت على الحالة المطلوبة بالفعل.`,
+    });
+  } catch {
+    return sendError(res, 503, 'column_permission_save_failed', 'تعذر حفظ صلاحية العمود.');
   }
 });
 
@@ -1132,7 +1451,7 @@ apiRouter.patch('/settings/sheets-write', requireRoles('system_admin'), async (r
       return sendError(res, 503, 'sheets_write_gate_verification_failed', 'حُفظت بوابة التطبيق وسُجل التدقيق، لكن لم نؤكد أن بوابة Apps Script ما زالت مفتوحة؛ الطلبات إلى الشيت تبقى مرفوضة حتى تجتمع البوابتان.');
     }
     return res.json({ ok: true, ...writeGates, message: parsed.data.enabled
-      ? 'تم تفعيل كتابة حقول المتابعة K:U بعد تأكيد فتح البوابتين والتحقق من المصدر.'
+      ? 'تم تفعيل بوابة الخلايا المسموحة A وC:U بعد تأكيد فتح البوابتين والتحقق من المصدر.'
       : 'تم إيقاف بوابة التطبيق للكتابة إلى الشيت.' });
   } catch (error) {
     if (error instanceof ServiceConfigurationError) return sendError(res, 503, 'service_not_configured', 'قاعدة التشغيل غير جاهزة؛ بقيت الكتابة مغلقة.');

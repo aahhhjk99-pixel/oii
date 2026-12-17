@@ -9,7 +9,7 @@ const MAX_WRITE_BODY_BYTES = 32768;
 const MAX_EXPECTED_TEXT_LENGTH = 3000;
 const MAX_DESIRED_TEXT_LENGTH = 3000;
 const MAX_TICKET_NUMBER_LENGTH = 128;
-const WRITE_COLUMNS = ['K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U'];
+const WRITE_COLUMNS = ['A', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U'];
 const EXPECTED_REVIEW_HEADERS = [
   'تاريخ الإغلاق',
   'رقم التذكرة',
@@ -46,12 +46,15 @@ function doGet(e) {
 
     const lastRow = Math.max(sheet.getLastRow(), 1);
     const range = sheet.getRange(1, 1, lastRow, REVIEW_COLUMN_COUNT);
+    const formulas = range.getFormulas();
     return json_({
       ok: true,
       spreadsheetId: SPREADSHEET_ID,
       tabName: REVIEW_TAB_NAME,
       values: range.getValues(),
       displayValues: range.getDisplayValues(),
+      // Expose formula presence only; formula text is never returned to the server.
+      formulaFlags: formulas.map(function (row) { return row.map(function (formula) { return formula !== ''; }); }),
       rowsSeen: Math.max(sheet.getLastRow() - 1, 0),
       writeEnabled: isWriteEnabled_(),
     });
@@ -193,11 +196,11 @@ function isAllowedDesiredValue_(column, value) {
     if (value === '') return true;
     return typeof value === 'string' && isValidIsoUtcDateTime_(value);
   }
-  if (typeof value === 'string') {
-    return value.length <= MAX_DESIRED_TEXT_LENGTH && !/^\s*=/.test(value);
-  }
-  if (typeof value === 'number') return Number.isFinite(value) && Math.abs(value) <= 1e15;
-  return typeof value === 'boolean';
+  if (column === 'H') return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 5;
+  if (column === 'I') return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1000000000;
+  if (column === 'A' || column === 'J') return typeof value === 'string' && isValidIsoUtcDateTime_(value);
+  if (typeof value !== 'string') return false;
+  return value.length <= MAX_DESIRED_TEXT_LENGTH && !/^\s*=/.test(value);
 }
 
 function isValidIsoUtcDateTime_(value) {
@@ -231,19 +234,19 @@ function applyWriteRequest_(request) {
     if (matches.length !== 1) return writeError_('duplicate_ticket_number', request);
 
     const rowNumber = matches[0];
-    const currentValues = sheet.getRange(rowNumber, 11, 1, WRITE_COLUMNS.length).getValues()[0];
-    const currentDisplays = sheet.getRange(rowNumber, 11, 1, WRITE_COLUMNS.length).getDisplayValues()[0];
     const pendingWrites = [];
 
     for (const column of Object.keys(request.desiredValues).sort()) {
-      const columnIndex = column.charCodeAt(0) - 75; // K maps to offset zero in K:U.
+      const columnNumber = column.charCodeAt(0) - 64;
+      const cell = sheet.getRange(rowNumber, columnNumber, 1, 1);
+      if (cell.getFormula()) return writeError_('formula_cell', request);
       const desiredValue = normalizedDesiredValue_(column, request.desiredValues[column]);
-      const currentValue = currentValues[columnIndex];
+      const currentValue = cell.getValue();
       if (valuesMatch_(currentValue, desiredValue)) continue; // A prior attempt already applied it.
-      if (currentDisplays[columnIndex] !== request.expectedDisplayValues[column]) {
+      if (cell.getDisplayValue() !== request.expectedDisplayValues[column]) {
         return writeError_('write_conflict', request);
       }
-      pendingWrites.push({ column: column, columnNumber: columnIndex + 11, value: desiredValue });
+      pendingWrites.push({ column: column, columnNumber: columnNumber, value: desiredValue });
     }
 
     if (pendingWrites.length === 0) {
@@ -251,27 +254,33 @@ function applyWriteRequest_(request) {
     }
 
     let writeThrew = false;
+    const changedColumns = [];
     for (const update of pendingWrites) {
       try {
         const cell = sheet.getRange(rowNumber, update.columnNumber, 1, 1);
+        // Recheck the live cell immediately before mutation; formulas are never written or cleared.
+        if (cell.getFormula()) return writeError_('formula_cell', request, changedColumns);
+        if (valuesMatch_(cell.getValue(), update.value)) continue;
+        if (cell.getDisplayValue() !== request.expectedDisplayValues[update.column]) {
+          return writeError_('write_conflict', request, changedColumns);
+        }
         if (update.value === null) cell.clearContent();
         else cell.setValue(update.value);
+        changedColumns.push(update.column);
       } catch (_) {
         writeThrew = true;
         break;
       }
     }
 
-    const verifiedValues = sheet.getRange(rowNumber, 11, 1, WRITE_COLUMNS.length).getValues()[0];
-    const changedColumns = [];
     let everyRequestedValueMatches = true;
     for (const column of Object.keys(request.desiredValues).sort()) {
-      const columnIndex = column.charCodeAt(0) - 75;
+      const columnNumber = column.charCodeAt(0) - 64;
+      const cell = sheet.getRange(rowNumber, columnNumber, 1, 1);
+      if (cell.getFormula()) return writeError_('formula_cell', request, changedColumns);
       const desiredValue = normalizedDesiredValue_(column, request.desiredValues[column]);
-      if (!valuesMatch_(verifiedValues[columnIndex], desiredValue)) {
+      if (!valuesMatch_(cell.getValue(), desiredValue)) {
         everyRequestedValueMatches = false;
-      } else if (pendingWrites.some(function (update) { return update.column === column; })) {
-        changedColumns.push(column);
       }
     }
 
@@ -286,7 +295,7 @@ function applyWriteRequest_(request) {
 
 function normalizedDesiredValue_(column, value) {
   if (value === null || (column === 'K' && value === '')) return null;
-  if (column === 'K') return new Date(value);
+  if (column === 'K' || ((column === 'A' || column === 'J') && typeof value === 'string' && isValidIsoUtcDateTime_(value))) return new Date(value);
   return value;
 }
 
