@@ -1,5 +1,4 @@
--- Additive, not yet applied: expands safe cell writes while keeping B, row 1, and formulas protected.
--- Run only against a disposable local/test PostgreSQL database until the isolated migration test passes.
+-- Additive: applied to operational Supabase on 2026-12-17. Expands safe cell writes while keeping B, row 1, and formulas protected.
 
 ALTER TABLE public.audit_events
     DROP CONSTRAINT audit_events_changed_columns_check,
