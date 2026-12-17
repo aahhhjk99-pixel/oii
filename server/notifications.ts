@@ -90,11 +90,8 @@ export async function deliverNotifications(drafts: NotificationDraft[]): Promise
   let pending = rows;
   const keyed = rows.filter((row) => row.dedupe_key);
   if (keyed.length) {
-    const keys = [...new Set(keyed.map((row) => row.dedupe_key as string))];
-    const recipients = [...new Set(keyed.map((row) => row.recipient_user_id))];
     const { data: existing, error: lookupError } = await admin.from('notifications')
-      .select('recipient_user_id,dedupe_key')
-      .in('dedupe_key', keys).in('recipient_user_id', recipients).limit(2000);
+      .select('recipient_user_id,dedupe_key').not('dedupe_key', 'is', null).limit(20000);
     if (lookupError) throw new Error('تعذر التحقق من التنبيهات السابقة.');
     const seen = new Set((existing || []).map((row) => `${row.recipient_user_id}|${row.dedupe_key}`));
     pending = rows.filter((row) => !row.dedupe_key || !seen.has(`${row.recipient_user_id}|${row.dedupe_key}`));

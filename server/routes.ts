@@ -1552,56 +1552,73 @@ apiRouter.post('/reviews/:ticketNumber/assign', requireRoles('system_admin', 'co
 });
 
 let sweepRunning = false;
+
+async function readAllRows(table: string, columns: string, pageSize = 1000): Promise<Array<Record<string, unknown>>> {
+  const rows: Array<Record<string, unknown>> = [];
+  const admin = getAdminClient();
+  for (let from = 0; from < 20000; from += pageSize) {
+    const { data, error } = await admin.from(table).select(columns).range(from, from + pageSize - 1);
+    if (error) throw new Error(`${table} read failed`);
+    rows.push(...((data || []) as Array<Record<string, unknown>>));
+    if (!data || data.length < pageSize) break;
+  }
+  return rows;
+}
+
 export async function runNotificationSweep(): Promise<void> {
   if (sweepRunning) return;
   sweepRunning = true;
-  let sweepError: string | null = null;
+  const admin = getAdminClient();
+  let seen = 0;
+  let missingCount = 0;
+  let created = 0;
+  let errorCode: string | null = null;
   try {
-    const admin = getAdminClient();
     const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
     const records = dataset.records;
-    const tickets = records.map((review) => review.ticketNumber);
-    if (!tickets.length) return;
-    const { data: receipts, error: receiptError } = await admin.from('review_receipts').select('ticket_number').in('ticket_number', tickets).limit(5000);
-    if (receiptError) return;
-    const known = new Set((receipts || []).map((row) => row.ticket_number as string));
+    seen = records.length;
+    if (!records.length) return;
+    const known = new Set((await readAllRows('review_receipts', 'ticket_number')).map((row) => String(row.ticket_number)));
     const nowIso = new Date().toISOString();
     const missing = records.filter((review) => !known.has(review.ticketNumber));
-    if (known.size === 0 && missing.length) {
-      // First run: seed receipts silently so existing history is not re-announced.
+    missingCount = missing.length;
+    const seedReceipts = async () => {
       for (let index = 0; index < missing.length; index += 100) {
-        await admin.from('review_receipts').upsert(missing.slice(index, index + 100).map((review) => ({
+        const { error } = await admin.from('review_receipts').upsert(missing.slice(index, index + 100).map((review) => ({
           ticket_number: review.ticketNumber, first_seen_at: nowIso, last_seen_at: nowIso,
         })), { onConflict: 'ticket_number', ignoreDuplicates: true });
+        if (error) throw new Error(`receipt upsert failed ${error.code || ''}`);
       }
-      return;
-    }
-    const accounts = await activeAccounts();
+    };
+    await seedReceipts().catch((error) => { errorCode = 'RECEIPT_UPSERT'; throw error; });
+    if (known.size === 0) return; // first run: seed silently, no announcements for existing history
+
+    const accounts = await activeAccounts().catch((error) => { errorCode = 'ACCOUNTS_READ'; throw error; });
     const staff = recipientsForRoles(accounts, ['review_agent', 'quality_manager', 'system_admin']);
     const managers = recipientsForRoles(accounts, ['quality_manager', 'system_admin']);
-    for (let index = 0; index < missing.length; index += 100) {
-      await admin.from('review_receipts').upsert(missing.slice(index, index + 100).map((review) => ({
-        ticket_number: review.ticketNumber, first_seen_at: nowIso, last_seen_at: nowIso,
-      })), { onConflict: 'ticket_number', ignoreDuplicates: true });
-    }
-    const drafts: NotificationDraft[] = [];
-    for (const review of missing) {
-      drafts.push({
-        type: 'new_review', title: 'تقييم سلبي جديد وصل من الشيت', severity: 'warning',
+    if (missing.length) {
+      created += await deliverNotifications(missing.map((review) => ({
+        type: 'new_review', title: 'تقييم سلبي جديد وصل من الشيت', severity: 'warning' as const,
         message: `${review.store || 'متجر'} · تذكرة ${review.ticketNumber}${review.stars ? ` · ${review.stars} نجوم` : ''}. المطلوب: الاتصال بالتاجر قبل ${review.contactBefore ? new Date(review.contactBefore).toLocaleString('ar-LY') : 'الموعد المحدد'}.`,
         ticketNumber: review.ticketNumber, recipients: staff, dedupeKey: `new_review:${review.ticketNumber}`,
-      });
+      }))).catch((error) => { errorCode = 'NEW_REVIEW_NOTIFY'; throw error; });
     }
-    if (drafts.length) await deliverNotifications(drafts);
-    const { data: assignments } = await admin.from('review_assignments').select('ticket_number,assigned_to').in('ticket_number', tickets).limit(5000);
-    const assignedTo = new Map((assignments || []).map((row) => [row.ticket_number as string, row.assigned_to as string]));
-    const { data: attempts } = await admin.from('call_attempts')
-      .select('ticket_number,attempt_number,outcome,callback_at').in('ticket_number', tickets).order('attempt_number').limit(5000);
+
+    const windowTickets = new Set(records.map((review) => review.ticketNumber));
+    const assignments = (await readAllRows('review_assignments', 'ticket_number,assigned_to'))
+      .filter((row) => windowTickets.has(String(row.ticket_number)));
+    const assignedTo = new Map(assignments.map((row) => [String(row.ticket_number), String(row.assigned_to)]));
+    const attempts = (await readAllRows('call_attempts', 'ticket_number,attempt_number,outcome,callback_at'))
+      .filter((row) => windowTickets.has(String(row.ticket_number)));
     const latestByTicket = new Map<string, { attempt_number: number; outcome: string; callback_at: string | null }>();
     const answeredTickets = new Set<string>();
-    for (const row of attempts || []) {
-      latestByTicket.set(row.ticket_number, row);
-      if (row.outcome === 'answered') answeredTickets.add(row.ticket_number);
+    for (const row of attempts) {
+      const ticket = String(row.ticket_number);
+      const current = latestByTicket.get(ticket);
+      if (!current || Number(row.attempt_number) > current.attempt_number) {
+        latestByTicket.set(ticket, { attempt_number: Number(row.attempt_number), outcome: String(row.outcome), callback_at: (row.callback_at as string | null) ?? null });
+      }
+      if (row.outcome === 'answered') answeredTickets.add(ticket);
     }
     const open = records.filter((review) => review.followupStatus !== 'مغلق' && !answeredTickets.has(review.ticketNumber));
     const now = Date.now();
@@ -1610,22 +1627,23 @@ export async function runNotificationSweep(): Promise<void> {
       const label = `${review.store || 'متجر'} · تذكرة ${review.ticketNumber}`;
       const owner = assignedTo.get(review.ticketNumber);
       const base = owner ? [owner, ...managers.filter((id) => id !== owner)] : managers;
+      const when = (value: string | null) => (value ? new Date(value).toLocaleString('ar-LY') : '—');
       if (review.slaState === 'overdue') {
         auto.push({
-          type: 'followup_overdue', title: 'تجاوزت التذكرة مهلة 24 ساعة', severity: 'danger' as const,
-          message: `${label}: لم يُسجل اتصال داخل المهلة (الاتصال قبل ${review.contactBefore ? new Date(review.contactBefore).toLocaleString('ar-LY') : '—'}).`,
+          type: 'followup_overdue', title: 'تجاوزت التذكرة مهلة 24 ساعة', severity: 'danger',
+          message: `${label}: لم يُسجل اتصال داخل المهلة (الاتصال قبل ${when(review.contactBefore)}).`,
           ticketNumber: review.ticketNumber, recipients: base, dedupeKey: `overdue:${review.ticketNumber}`,
         });
       } else if (review.slaState === 'due_soon') {
         auto.push({
-          type: 'call_due', title: 'موعد الاتصال يقترب', severity: 'warning' as const,
-          message: `${label}: موعد الاتصال ${review.contactBefore ? new Date(review.contactBefore).toLocaleString('ar-LY') : '—'}. سجّل المحاولة قبل انتهاء المهلة.`,
+          type: 'call_due', title: 'موعد الاتصال يقترب', severity: 'warning',
+          message: `${label}: موعد الاتصال ${when(review.contactBefore)}. سجّل المحاولة قبل انتهاء المهلة.`,
           ticketNumber: review.ticketNumber, recipients: base, dedupeKey: `call_due:${review.ticketNumber}`,
         });
       }
       if ((review.traderStatus || '').includes('يفكّر يوقف')) {
         auto.push({
-          type: 'merchant_at_risk', title: 'التاجر يفكّر يوقف التعامل', severity: 'danger' as const,
+          type: 'merchant_at_risk', title: 'التاجر يفكّر يوقف التعامل', severity: 'danger',
           message: `${label}: وضع التاجر «يفكّر يوقف». راجع التذكرة وحدد خطوة المتابعة.`,
           ticketNumber: review.ticketNumber, recipients: base, dedupeKey: `merchant_at_risk:${review.ticketNumber}`,
         });
@@ -1633,27 +1651,27 @@ export async function runNotificationSweep(): Promise<void> {
       const latest = latestByTicket.get(review.ticketNumber);
       if (latest?.callback_at && Date.parse(latest.callback_at) <= now) {
         auto.push({
-          type: 'callback_due', title: 'حان موعد إعادة الاتصال', severity: 'warning' as const,
-          message: `${label}: موعد إعادة الاتصال ${new Date(latest.callback_at).toLocaleString('ar-LY')} بعد المحاولة ${latest.attempt_number}.`,
+          type: 'callback_due', title: 'حان موعد إعادة الاتصال', severity: 'warning',
+          message: `${label}: موعد إعادة الاتصال ${when(latest.callback_at)} بعد المحاولة ${latest.attempt_number}.`,
           ticketNumber: review.ticketNumber, recipients: owner ? [owner] : staff, dedupeKey: `callback:${review.ticketNumber}:${latest.attempt_number}`,
         });
       }
     }
-    if (auto.length) await deliverNotifications(auto);
+    if (auto.length) {
+      created += await deliverNotifications(auto).catch((error) => { errorCode = 'AUTO_NOTIFY'; throw error; });
+    }
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'unknown';
-    console.error('[notifications] sweep failed', message.slice(0, 80));
-    sweepError = message.slice(0, 120);
-    await addAudit({ eventType: 'sync_failed', subjectType: 'system', newValues: { sweep: 'notifications', reason: message.slice(0, 200) }, outcome: 'failure' }).catch(() => undefined);
-    await getAdminClient().from('sync_state').upsert({
-      state_key: 'notification_sweep', status: 'failed', last_attempt_at: new Date().toISOString(),
-      error_code: 'SWEEP_FAILED', updated_at: new Date().toISOString(),
-    }, { onConflict: 'state_key' }).then(() => undefined, () => undefined);
+    console.error('[notifications] sweep failed', error instanceof Error ? error.message.slice(0, 80) : 'unknown');
+    if (!errorCode) errorCode = 'SWEEP_FAILED';
   } finally {
     sweepRunning = false;
-    if (!sweepError) await getAdminClient().from('sync_state').upsert({
-      state_key: 'notification_sweep', status: 'succeeded', last_attempt_at: new Date().toISOString(),
-      last_success_at: new Date().toISOString(), error_code: sweepError, updated_at: new Date().toISOString(),
+    await admin.from('sync_state').upsert({
+      state_key: 'notification_sweep',
+      status: errorCode ? 'failed' : 'succeeded',
+      last_attempt_at: new Date().toISOString(),
+      last_success_at: errorCode ? undefined : new Date().toISOString(),
+      rows_seen: seen, rows_accepted: missingCount, rows_rejected: created,
+      error_code: errorCode, updated_at: new Date().toISOString(),
     }, { onConflict: 'state_key' }).then(() => undefined, () => undefined);
   }
 }
