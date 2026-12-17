@@ -95,6 +95,28 @@ try {
   check('viewer cannot toggle features', (await call('PUT', '/api/features/page_calls', viewer.token, { enabled: false })).status === 403);
   check('viewer cannot edit accounts', (await call('PATCH', `/api/users/${adm.id}`, viewer.token, { fullName: 'x' })).status === 403);
 
+  // Delete and restore an account.
+  const victim = await makeUser('review_agent');
+  check('target visible in list before delete', (await call('GET', '/api/users', adm.token)).data.items.some((u) => u.userId === victim.id));
+  const del = await call('DELETE', `/api/users/${victim.id}`, adm.token);
+  check('admin deletes account', del.status === 200, JSON.stringify(del.data).slice(0, 100));
+  check('deleted account cannot use API', [401, 403].includes((await call('GET', '/api/me', victim.token)).status));
+  check('deleted account hidden from list', !(await call('GET', '/api/users', adm.token)).data.items.some((u) => u.userId === victim.id));
+  const withDeleted = (await call('GET', '/api/users?includeDeleted=1', adm.token)).data.items.find((u) => u.userId === victim.id);
+  check('deleted account shown with flag', Boolean(withDeleted?.deletedAt));
+  check('deleted account cannot be edited', (await call('PATCH', `/api/users/${victim.id}`, adm.token, { fullName: 'x' })).status === 409);
+  check('cannot delete self', (await call('DELETE', `/api/users/${adm.id}`, adm.token)).status === 409);
+  const restEmail = `nawras-test-restored-${stamp}@example.com`;
+  const restored = await call('POST', `/api/users/${victim.id}/restore`, adm.token, { email: restEmail, password: 'R-' + randomBytes(12).toString('hex') });
+  check('admin restores account', restored.status === 200, JSON.stringify(restored.data).slice(0, 100));
+  const { data: rl } = await pub.auth.signInWithPassword({ email: restEmail, password: (await admin.auth.admin.listUsers({ perPage: 1 })).data ? undefined : undefined }).catch(() => ({ data: null }));
+  void rl;
+  const { data: restoredRow } = await admin.from('app_users').select('deleted_at,is_active,email').eq('user_id', victim.id).maybeSingle();
+  check('restored account active with new email', !restoredRow.deleted_at && restoredRow.is_active && restoredRow.email === restEmail);
+  const { data: delAudit } = await admin.from('audit_events').select('event_type').eq('subject_user_id', victim.id).eq('event_type', 'user_deleted').limit(1);
+  check('delete is audited', (delAudit || []).length === 1);
+  created.push(victim.id);
+
   // Deactivate user.
   const dis = await call('PATCH', `/api/users/${viewer.id}`, adm.token, { isActive: false });
   check('deactivate account', dis.status === 200);

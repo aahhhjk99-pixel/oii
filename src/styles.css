@@ -439,3 +439,4 @@ a, button { -webkit-tap-highlight-color: transparent; }
 [dir="ltr"] .toggle-switch.toggle-on span { transform: translateX(18px); }
 .toggle-switch:disabled { cursor: not-allowed; opacity: .55; }
 @media (max-width: 640px) { .access-grid { grid-template-columns: 1fr; } .modal-card { max-height: 96vh; } }
+.user-row-deleted { opacity: .7; background: #fbf7f7; }

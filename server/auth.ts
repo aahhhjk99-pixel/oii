@@ -58,7 +58,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     if (error || !data.user) return res.status(401).json({ error: { code: 'invalid_session', message: 'انتهت الجلسة. سجّل الدخول من جديد.' } });
     const profileQuery = (client: ReturnType<typeof getAdminClient>) => client
       .from('app_users')
-      .select('user_id,full_name,email,role,is_active,must_change_password,telegram_chat_id')
+      .select('user_id,full_name,email,role,is_active,must_change_password,telegram_chat_id,deleted_at')
       .eq('user_id', data.user!.id)
       .maybeSingle();
     let { data: row, error: profileError } = await profileQuery(getAdminClient());
@@ -69,7 +69,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     }
     if (profileError) return res.status(503).json({ error: { code: 'profile_unavailable', message: 'تعذر التحقق من صلاحية الحساب.' } });
     if (!row || !knownRoles.has(row.role)) return res.status(403).json({ error: { code: 'account_not_provisioned', message: 'لم يُسند لهذا الحساب دور في المنظومة.' } });
-    if (!row.is_active) return res.status(403).json({ error: { code: 'account_disabled', message: 'هذا الحساب معطل. تواصل مع مدير النظام.' } });
+    if (!row || row.deleted_at || !row.is_active) return res.status(403).json({ error: { code: 'account_disabled', message: 'هذا الحساب معطل. تواصل مع مدير النظام.' } });
 
     request.auth = {
       accessToken: match[1],

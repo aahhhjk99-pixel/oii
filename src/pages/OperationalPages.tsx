@@ -675,7 +675,8 @@ export function AuditPage() {
 
 export function UsersPage() {
   const { session, profile } = useAuth();
-  const { data, error, loading, refresh } = useRefreshable<{ items: UserProfile[]; telegramConfigured?: boolean }>('/api/users', session?.access_token);
+  const [showDeleted, setShowDeleted] = useState(false);
+  const { data, error, loading, refresh } = useRefreshable<{ items: UserProfile[]; telegramConfigured?: boolean }>(showDeleted ? '/api/users?includeDeleted=1' : '/api/users', session?.access_token);
   const [telegramDraft, setTelegramDraft] = useState<Record<string, string>>({});
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -730,6 +731,27 @@ export function UsersPage() {
       setNotice(result.message); setFullName(''); setEmail(''); setPassword(''); setRole('review_agent'); refresh();
     } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'تعذر إنشاء الحساب.'); }
     finally { setBusy(false); }
+  }
+
+  async function deleteUser(user: UserProfile) {
+    if (!window.confirm(`حذف حساب «${user.fullName}» نهائياً من الاستخدام؟ سيتوقف الدخول فوراً، وتُلغى صلاحياته وإسناداته، ويتحرر البريد.`)) return;
+    setPendingId(user.userId); setNotice(''); setFormError('');
+    try {
+      const result = await apiFetch<{ message: string }>(`/api/users/${encodeURIComponent(user.userId)}`, session?.access_token, { method: 'DELETE' });
+      setNotice(result.message); refresh();
+    } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'تعذر حذف الحساب.'); }
+    finally { setPendingId(''); }
+  }
+
+  async function restoreUser(user: UserProfile) {
+    const email = window.prompt(`استعادة «${user.fullName}». أدخل البريد الإلكتروني الجديد للحساب:`, '');
+    if (!email || !email.trim()) return;
+    setPendingId(user.userId); setNotice(''); setFormError('');
+    try {
+      const result = await apiFetch<{ message: string }>(`/api/users/${encodeURIComponent(user.userId)}/restore`, session?.access_token, { method: 'POST', body: JSON.stringify({ email: email.trim() }) });
+      setNotice(result.message); refresh();
+    } catch (reason) { setFormError(reason instanceof Error ? reason.message : 'تعذر استعادة الحساب.'); }
+    finally { setPendingId(''); }
   }
 
   async function toggleActive(user: UserProfile) {
@@ -789,9 +811,14 @@ export function UsersPage() {
           </form>
         </Panel>
         <Panel title="الحسابات الحالية" subtitle="مدير النظام الأول محمي من التعديل أو التعطيل.">
+          <div className="form-actions"><label className="checkbox-row"><input type="checkbox" checked={showDeleted} onChange={(event) => setShowDeleted(event.target.checked)} /><span>عرض الحسابات المحذوفة</span></label></div>
           {loading ? <LoadingState label="جاري تحميل الحسابات" /> : error ? <ServiceUnavailable error={error} subject="إدارة الحسابات" /> : data?.items.length ? (
             <div className="user-list">
-              {data.items.map((user) => <article className="user-row" key={user.userId}>
+              {data.items.map((user) => user.deletedAt ? <article className="user-row user-row-deleted" key={user.userId}>
+                <span className="user-avatar user-avatar-large"><UserRound size={18} /></span>
+                <div className="user-row-main"><strong>{user.fullName}</strong><div className="user-row-tags"><StatusBadge value="محذوف" tone="danger" /></div></div>
+                <button className="button button-small button-primary" disabled={pendingId === user.userId} onClick={() => void restoreUser(user)}>استعادة</button>
+              </article> : <article className="user-row" key={user.userId}>
                 <span className="user-avatar user-avatar-large"><UserRound size={18} /></span>
                 <div className="user-row-main"><strong>{user.fullName}</strong><small dir="ltr">{user.email}</small><div className="user-row-tags"><StatusBadge value={roleLabels[user.role]} /><StatusBadge value={user.isActive ? 'نشط' : 'معطل'} />{user.telegramChatId && <StatusBadge value="تيليجرام مرتبط" />}</div>
                   <div className="telegram-row"><input dir="ltr" inputMode="numeric" className="priority-select mono-value" placeholder="معرّف دردشة تيليجرام" aria-label="معرّف دردشة تيليجرام" value={telegramDraft[user.userId] ?? user.telegramChatId ?? ''} onChange={(event) => setTelegramDraft((current) => ({ ...current, [user.userId]: event.target.value }))} maxLength={21} /><button className="button button-small button-outline" disabled={pendingId === user.userId} onClick={() => void saveTelegram(user)}>حفظ تيليجرام</button></div>
@@ -800,6 +827,7 @@ export function UsersPage() {
                 {user.role !== 'system_admin' && <button className="button button-small button-outline" onClick={() => setAccessUser(user)}><KeySquare size={14} /> الصلاحيات</button>}
                 {user.role !== 'system_admin' && <button className="button button-small button-outline" onClick={() => setSelectedPermissionUserId((current) => current === user.userId ? '' : user.userId)}>{selectedPermissionUserId === user.userId ? 'إخفاء الأعمدة' : 'صلاحيات الأعمدة'}</button>}
                 <button className={`button button-small ${user.isActive ? 'button-outline' : 'button-primary'}`} disabled={pendingId === user.userId || user.role === 'system_admin' || user.userId === profile?.userId} onClick={() => void toggleActive(user)}>{pendingId === user.userId ? '...' : user.isActive ? 'تعطيل' : 'تفعيل'}</button>
+                <button className="button button-small button-danger-outline" title="حذف الحساب" disabled={pendingId === user.userId || user.userId === profile?.userId || (user.role === 'system_admin')} onClick={() => void deleteUser(user)}><Trash2 size={14} /> حذف</button>
                 {user.isActive && <button className="button button-small button-outline" title="إنهاء كل جلسات الحساب" disabled={pendingId === user.userId} onClick={() => void signOutUser(user)}><LogOut size={14} /> خروج الأجهزة</button>}
               </article>)}
             </div>
@@ -946,7 +974,7 @@ function auditLabel(value: string) {
     followup_updated: 'تحديث متابعة', write_queued: 'إضافة تحديث معلّق', write_succeeded: 'نجاح كتابة',
     write_failed: 'فشل كتابة', write_conflict: 'تعارض كتابة', sync_started: 'بدء مزامنة', sync_succeeded: 'نجاح مزامنة',
     sync_failed: 'فشل مزامنة', notification_created: 'إنشاء تنبيه', setting_changed: 'تغيير إعداد', other: 'عملية أخرى',
-    note_added: 'إضافة ملاحظة', note_deleted: 'حذف ملاحظة', priority_changed: 'تغيير أولوية', login_alert: 'دخول جديد', signout_all: 'خروج من كل الأجهزة', notifications_archived: 'أرشفة إشعارات قديمة', password_change_completed: 'تغيير كلمة المرور', user_updated: 'تعديل بيانات حساب', user_email_changed: 'تغيير بريد الحساب', user_password_reset: 'إعادة تعيين كلمة المرور', permission_group_created: 'إنشاء مجموعة صلاحيات', permission_group_updated: 'تعديل مجموعة صلاحيات', permission_group_deleted: 'حذف مجموعة صلاحيات', user_permissions_changed: 'تغيير صلاحيات حساب', feature_toggled: 'تشغيل/إيقاف مكون',
+    note_added: 'إضافة ملاحظة', note_deleted: 'حذف ملاحظة', priority_changed: 'تغيير أولوية', login_alert: 'دخول جديد', signout_all: 'خروج من كل الأجهزة', notifications_archived: 'أرشفة إشعارات قديمة', password_change_completed: 'تغيير كلمة المرور', user_deleted: 'حذف حساب', user_updated: 'تعديل بيانات حساب', user_email_changed: 'تغيير بريد الحساب', user_password_reset: 'إعادة تعيين كلمة المرور', permission_group_created: 'إنشاء مجموعة صلاحيات', permission_group_updated: 'تعديل مجموعة صلاحيات', permission_group_deleted: 'حذف مجموعة صلاحيات', user_permissions_changed: 'تغيير صلاحيات حساب', feature_toggled: 'تشغيل/إيقاف مكون',
   };
   return labels[value] || value;
 }

@@ -1397,7 +1397,7 @@ apiRouter.post('/alerts/send', requirePerm('act_alerts_send'), async (req, res) 
 apiRouter.get('/users/directory', requirePerm('act_directory'), async (_req, res) => {
   try {
     const { data, error } = await getAdminClient().from('app_users')
-      .select('user_id,full_name,role,is_active').order('full_name').limit(500);
+      .select('user_id,full_name,role,is_active').is('deleted_at', null).order('full_name').limit(500);
     if (error) return sendError(res, 503, 'users_unavailable', 'تعذر تحميل الحسابات.');
     return res.json({ items: (data || []).map((row) => ({ userId: row.user_id, fullName: row.full_name, role: row.role, isActive: row.is_active })) });
   } catch {
@@ -1638,8 +1638,8 @@ apiRouter.post('/reviews/:ticketNumber/assign', requirePerm('act_assign'), async
     if (!target) {
       await admin.from('review_assignments').delete().eq('ticket_number', ticketNumber);
     } else {
-      const { data: account } = await admin.from('app_users').select('user_id,full_name,is_active').eq('user_id', target).maybeSingle();
-      if (!account || !account.is_active) return sendError(res, 404, 'assignee_not_found', 'الحساب المستهدف غير موجود أو معطل.');
+      const { data: account } = await admin.from('app_users').select('user_id,full_name,is_active,deleted_at').eq('user_id', target).maybeSingle();
+      if (!account || !account.is_active || account.deleted_at) return sendError(res, 404, 'assignee_not_found', 'الحساب المستهدف غير موجود أو معطل.');
       const { error } = await admin.from('review_assignments').upsert({
         ticket_number: ticketNumber, assigned_to: target, assigned_by: auth.userId, updated_at: new Date().toISOString(),
       }, { onConflict: 'ticket_number' });
@@ -1861,7 +1861,7 @@ apiRouter.get('/performance', requirePerm('page_performance'), async (req, res) 
     const assignments = (await readAllRows('review_assignments', 'ticket_number,assigned_to')).map((row) => ({
       ticket_number: String(row.ticket_number), assigned_to: String(row.assigned_to),
     }));
-    const { data: users } = await getAdminClient().from('app_users').select('user_id,full_name,role,is_active').limit(500);
+    const { data: users } = await getAdminClient().from('app_users').select('user_id,full_name,role,is_active').is('deleted_at', null).limit(500);
     const closedAtByTicket = new Map(dataset.records.map((review) => [review.ticketNumber, review.closedAt]));
     const openTickets = new Set(dataset.records.filter((review) => review.followupStatus !== 'مغلق').map((review) => review.ticketNumber));
     const overdueTickets = new Set(dataset.records.filter((review) => review.followupStatus !== 'مغلّق' && review.slaState === 'overdue').map((review) => review.ticketNumber));
@@ -2267,19 +2267,90 @@ apiRouter.get('/audit', requirePerm('page_audit'), async (req, res) => {
   }
 });
 
-apiRouter.get('/users', requirePerm('act_manage_users'), async (_req, res) => {
+apiRouter.get('/users', requirePerm('act_manage_users'), async (req, res) => {
   try {
-    const { data, error } = await getAdminClient().from('app_users')
-      .select('user_id,full_name,email,role,is_active,must_change_password,created_at,updated_at,telegram_chat_id')
-      .order('created_at', { ascending: false }).limit(100);
+    const includeDeleted = req.query.includeDeleted === '1';
+    let query = getAdminClient().from('app_users')
+      .select('user_id,full_name,email,role,is_active,must_change_password,created_at,updated_at,telegram_chat_id,deleted_at');
+    if (!includeDeleted) query = query.is('deleted_at', null);
+    const { data, error } = await query.order('created_at', { ascending: false }).limit(300);
     if (error) return sendError(res, 503, 'users_unavailable', 'تعذر تحميل الحسابات.');
+    const deletedMask = /^deleted-[0-9a-f-]+@deleted\.local$/;
     return res.json({ items: (data || []).map((row) => ({
-      userId: row.user_id, fullName: row.full_name, email: row.email, role: row.role,
+      userId: row.user_id, fullName: row.full_name, email: deletedMask.test(row.email) ? '' : row.email, role: row.role,
       isActive: row.is_active, mustChangePassword: row.must_change_password,
-      createdAt: row.created_at, updatedAt: row.updated_at, telegramChatId: row.telegram_chat_id || null,
+      createdAt: row.created_at, updatedAt: row.updated_at, telegramChatId: row.telegram_chat_id || null, deletedAt: row.deleted_at || null,
     })), telegramConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()) });
   } catch {
     return sendError(res, 503, 'users_unavailable', 'قاعدة الحسابات غير متاحة.');
+  }
+});
+
+const maskedEmail = (userId: string) => `deleted-${userId.replace(/-/g, '')}@deleted.local`;
+
+apiRouter.delete('/users/:id', requirePerm('act_manage_users'), async (req, res) => {
+  const targetId = z.string().uuid().safeParse(req.params.id);
+  if (!targetId.success) return sendError(res, 400, 'invalid_user_id', 'معرّف الحساب غير صالح.');
+  const actor = authOf(req);
+  if (actor.userId === targetId.data) return sendError(res, 409, 'self_delete_blocked', 'لا يمكنك حذف حسابك الذي تستخدمه حالياً.');
+  try {
+    const admin = getAdminClient();
+    const { data: target, error: readError } = await admin.from('app_users')
+      .select('user_id,full_name,role,email,deleted_at').eq('user_id', targetId.data).maybeSingle();
+    if (readError || !target) return sendError(res, 404, 'user_not_found', 'الحساب غير موجود.');
+    if (target.deleted_at) return sendError(res, 409, 'already_deleted', 'الحساب محذوف مسبقاً.');
+    if (target.role === 'system_admin') {
+      const { count, error: countError } = await admin.from('app_users')
+        .select('user_id', { count: 'exact', head: true })
+        .eq('role', 'system_admin').eq('is_active', true).is('deleted_at', null).neq('user_id', targetId.data);
+      if (countError) return sendError(res, 503, 'user_delete_failed', 'تعذر التحقق من مديري النظام.');
+      if (!count) return sendError(res, 409, 'last_admin_protected', 'لا يمكن حذف آخر مدير نظام؛ أنشئ مديراً آخر أولاً.');
+    }
+    const { error: authError } = await admin.auth.admin.updateUserById(targetId.data, { email: maskedEmail(targetId.data), email_confirm: true, ban_duration: '876000h' });
+    if (authError) return sendError(res, 503, 'user_delete_failed', 'تعذر تعطيل هوية الدخول؛ لم يُحذف الحساب.');
+    await admin.auth.admin.signOut(targetId.data, 'global').catch(() => undefined);
+    const { error } = await admin.from('app_users').update({
+      deleted_at: new Date().toISOString(), is_active: false, email: maskedEmail(targetId.data), telegram_chat_id: null, updated_at: new Date().toISOString(),
+    }).eq('user_id', targetId.data);
+    if (error) return sendError(res, 503, 'user_delete_failed', 'تعذر إكمال حذف الحساب.');
+    await Promise.all([
+      admin.from('user_permission_groups').delete().eq('user_id', targetId.data),
+      admin.from('user_permission_overrides').delete().eq('user_id', targetId.data),
+      admin.from('user_notification_prefs').delete().eq('user_id', targetId.data),
+      admin.from('user_column_write_grants').delete().eq('user_id', targetId.data),
+      admin.from('review_assignments').delete().eq('assigned_to', targetId.data),
+    ]).catch(() => undefined);
+    await addAudit({
+      actorUserId: actor.userId, eventType: 'user_deleted', subjectType: 'user', subjectUserId: targetId.data,
+      changedColumns: ['deleted_at', 'email'], oldValues: { deleted_at: false }, newValues: { deleted_at: true, email: 'masked' },
+    });
+    invalidateAuthUser(targetId.data); bumpAccessVersion();
+    return res.json({ ok: true, message: `تم حذف حساب «${target.full_name}»؛ البريد تحرر ويمكن استخدامه لحساب جديد.` });
+  } catch {
+    return sendError(res, 503, 'user_delete_failed', 'تعذر حذف الحساب حالياً.');
+  }
+});
+
+apiRouter.post('/users/:id/restore', requirePerm('act_manage_users'), async (req, res) => {
+  const parsed = z.object({ email: z.string().trim().email().max(320), password: z.string().min(12).max(128).optional() }).safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_restore', 'أدخل بريداً صحيحاً، وكلمة مرور من 12 حرفاً على الأقل إذا أردت تعيينها.');
+  try {
+    const admin = getAdminClient();
+    const { data: target, error: readError } = await admin.from('app_users').select('user_id,full_name,deleted_at').eq('user_id', req.params.id).maybeSingle();
+    if (readError || !target) return sendError(res, 404, 'user_not_found', 'الحساب غير موجود.');
+    if (!target.deleted_at) return sendError(res, 409, 'not_deleted', 'الحساب غير محذوف.');
+    const email = parsed.data.email.toLowerCase();
+    const { error: authError } = await admin.auth.admin.updateUserById(req.params.id, {
+      email, email_confirm: true, ban_duration: 'none', ...(parsed.data.password ? { password: parsed.data.password } : {}),
+    });
+    if (authError) return sendError(res, 400, 'restore_failed', 'تعذر استعادة الحساب؛ قد يكون البريد مستخدماً في حساب آخر.');
+    const { error } = await admin.from('app_users').update({ deleted_at: null, is_active: true, email, must_change_password: true, updated_at: new Date().toISOString() }).eq('user_id', req.params.id);
+    if (error) return sendError(res, 503, 'restore_failed', 'تعذر استعادة الحساب.');
+    await addAudit({ actorUserId: authOf(req).userId, eventType: 'user_updated', subjectType: 'user', subjectUserId: req.params.id, changedColumns: ['deleted_at', 'email'], oldValues: { deleted_at: true }, newValues: { deleted_at: false, email } });
+    invalidateAuthUser(req.params.id); bumpAccessVersion();
+    return res.json({ ok: true, message: `تمت استعادة حساب «${target.full_name}»؛ سيغيّر كلمة المرور عند أول دخول.` });
+  } catch {
+    return sendError(res, 503, 'restore_failed', 'تعذر استعادة الحساب.');
   }
 });
 
@@ -2399,9 +2470,10 @@ apiRouter.patch('/users/:id', requirePerm('act_manage_users'), async (req, res) 
   try {
     const admin = getAdminClient();
     const { data: previous, error: readError } = await admin.from('app_users')
-      .select('user_id,full_name,email,role,is_active,must_change_password')
+      .select('user_id,full_name,email,role,is_active,must_change_password,deleted_at')
       .eq('user_id', req.params.id).maybeSingle();
     if (readError || !previous) return sendError(res, 404, 'user_not_found', 'الحساب غير موجود.');
+    if ((previous as { deleted_at?: string | null }).deleted_at) return sendError(res, 409, 'account_deleted', 'الحساب محذوف؛ استعده أولاً لتعديله.');
     const protectedAdmin = previous.role === 'system_admin';
     if (protectedAdmin && parsed.data.role !== undefined) return sendError(res, 403, 'admin_role_protected', 'لا يمكن تغيير دور حساب مدير النظام من هذه الشاشة.');
     if (protectedAdmin && parsed.data.isActive === false) return sendError(res, 403, 'admin_role_protected', 'لا يمكن تعطيل حساب مدير النظام الأول من هذه الشاشة.');

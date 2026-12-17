@@ -52,7 +52,7 @@ export interface NotificationRow {
 /** Read-only map of active accounts: user id -> role. */
 export async function activeAccounts(): Promise<Map<string, SystemRole>> {
   const { data, error } = await getAdminClient().from('app_users')
-    .select('user_id,role').eq('is_active', true).limit(500);
+    .select('user_id,role').eq('is_active', true).is('deleted_at', null).limit(500);
   if (error) throw new Error('تعذر قراءة الحسابات النشطة.');
   return new Map((data || []).map((row) => [row.user_id as string, row.role as SystemRole]));
 }
@@ -92,7 +92,7 @@ export async function deliverNotifications(drafts: NotificationDraft[]): Promise
   const recipients = [...new Set(rows.map((row) => row.recipient_user_id))];
   const [{ data: prefs }, { data: users }] = await Promise.all([
     admin.from('user_notification_prefs').select('user_id,muted_types,telegram_enabled').in('user_id', recipients).limit(1000),
-    admin.from('app_users').select('user_id,telegram_chat_id').in('user_id', recipients).limit(1000),
+    admin.from('app_users').select('user_id,telegram_chat_id').is('deleted_at', null).in('user_id', recipients).limit(1000),
   ]).catch(() => [{ data: [] }, { data: [] }] as Array<{ data: Array<Record<string, unknown>> | null }>);
   const prefsByUser = new Map((prefs || []).map((row) => [row.user_id as string, row]));
   const chatByUser = new Map((users || []).map((row) => [row.user_id as string, row.telegram_chat_id as string | null]));

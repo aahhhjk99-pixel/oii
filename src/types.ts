@@ -8,6 +8,7 @@ export interface UserProfile {
   isActive: boolean;
   mustChangePassword: boolean;
   telegramChatId?: string | null;
+  deletedAt?: string | null;
 }
 
 export interface PublicConfig {
