@@ -434,7 +434,7 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .status-badge-danger { background: #fdecec; color: #b42318; }
 .toggle-switch { width: 42px; height: 24px; border-radius: 99px; border: 0; background: #cbd5e1; position: relative; cursor: pointer; flex-shrink: 0; transition: background .2s; margin-inline-start: auto; }
 .toggle-switch span { position: absolute; top: 3px; inset-inline-start: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .2s; }
-.toggle-switch.toggle-on { background: #16a34a; }
+.toggle-switch.toggle-on { background: var(--plum); }
 .toggle-switch.toggle-on span { transform: translateX(-18px); }
 [dir="ltr"] .toggle-switch.toggle-on span { transform: translateX(18px); }
 .toggle-switch:disabled { cursor: not-allowed; opacity: .55; }
@@ -507,3 +507,36 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .script-intro { font-size: 13px; color: var(--muted); }
 .script-rules { background: var(--gold-soft); border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.7; }
 @media (max-width: 900px) { .help-grid { grid-template-columns: 1fr; } .toast-stack { left: 12px; right: 12px; max-width: none; bottom: 12px; } .day-item { flex-direction: column; align-items: flex-start; } .day-item-side { align-items: flex-start; } }
+
+/* ---- Sidebar scrolls when the menu is longer than the screen ---- */
+.sidebar { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.18) transparent; padding-bottom: 14px; }
+.sidebar::-webkit-scrollbar { width: 6px; }
+.sidebar::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 99px; }
+.sidebar::-webkit-scrollbar-track { background: transparent; }
+.brand-lockup, .workspace-label { flex-shrink: 0; }
+.sidebar-bottom { flex-shrink: 0; }
+
+/* ---- Permission picker with switches ---- */
+.perm-picker { grid-column: 1/-1; display: flex; flex-direction: column; gap: 12px; }
+.perm-toolbar { display: flex; align-items: center; gap: 10px; }
+.perm-toolbar input { flex: 1; padding: 9px 13px; border: 1px solid var(--line); border-radius: 10px; background: #fbfafc; font-size: 13px; }
+.perm-toolbar input:focus { outline: none; border-color: var(--plum); }
+.perm-total { flex-shrink: 0; padding: 5px 11px; border-radius: 999px; background: var(--plum-soft); color: var(--plum-dark); font-size: 12px; font-weight: 600; }
+.perm-sections { display: grid; gap: 12px; }
+.perm-section { border: 1px solid var(--line); border-radius: 14px; background: #fff; overflow: hidden; }
+.perm-section-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #faf8fc; border-bottom: 1px solid var(--line); }
+.perm-section-head div { display: flex; align-items: center; gap: 8px; }
+.perm-section-head strong { font-size: 13.5px; }
+.perm-section-head small { font-size: 11px; color: var(--muted); background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+.perm-all { border: 0; background: none; color: var(--plum); font-size: 12px; font-weight: 600; padding: 4px 8px; border-radius: 8px; }
+.perm-all:hover { background: var(--plum-soft); }
+.perm-rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+.perm-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer; font-size: 13px; transition: background .15s; }
+.perm-row:nth-child(odd) { border-left: 1px solid var(--line); }
+.perm-row:hover { background: #faf8fc; }
+.perm-row-on { background: rgba(98, 71, 127, .04); }
+.perm-row-text { display: flex; flex-direction: column; min-width: 0; }
+.perm-row-text strong { font-weight: 600; font-size: 13px; }
+.perm-row-text small { color: var(--muted); font-size: 10.5px; direction: ltr; text-align: right; opacity: .8; }
+.access-item .toggle-switch { margin-inline-start: auto; }
+@media (max-width: 640px) { .perm-rows { grid-template-columns: 1fr; } .perm-row:nth-child(odd) { border-left: 0; } }

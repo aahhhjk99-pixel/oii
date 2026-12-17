@@ -15,6 +15,7 @@ import { PrioritySelect } from '../components/PrioritySelect';
 import { exportXlsx, printPage } from '../lib/export';
 import { can } from '../lib/access';
 import { AccountEditModal } from '../components/AccountEditModal';
+import { ToggleSwitch } from './AccessPage';
 import { UserAccessModal } from '../components/UserAccessModal';
 
 const roleLabels: Record<SystemRole, string> = {
@@ -844,7 +845,7 @@ export function UsersPage() {
             {permissionError && <Notice title="تعذر تحديث صلاحيات الأعمدة" tone="danger">{permissionError}</Notice>}
             {permissionLoading ? <LoadingState label="جاري تحميل المنح" /> : permissionData ? permissionData.implicit ? <Notice title="صلاحية ضمنية" tone="info">هذا الحساب مدير نظام؛ صلاحياته لا تُدار بمنح منفصلة.</Notice> : <div className="column-permission-grid">
               {permissionData.columns.map((item) => <label className="column-permission-item" key={item.column}>
-                <input type="checkbox" checked={item.granted} disabled={Boolean(permissionBusyColumn)} onChange={(event) => void toggleColumnGrant(item.column, event.target.checked)} />
+                <ToggleSwitch checked={item.granted} disabled={Boolean(permissionBusyColumn)} onChange={(value) => void toggleColumnGrant(item.column, value)} label={`كتابة العمود ${item.column}`} />
                 <span><strong>{item.column} · {item.label}</strong><small>{permissionBusyColumn === item.column ? 'جاري الحفظ…' : item.granted ? 'ممنوح، ما لم تكن الخلية صيغة' : 'غير ممنوح'}</small></span>
               </label>)}
             </div> : !permissionError ? <Notice title="منح الأعمدة غير متاح" tone="warning">تأكد من إعداد مخطط الصلاحيات قبل تغيير أي منحة.</Notice> : null}

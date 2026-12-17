@@ -10,23 +10,56 @@ interface Overview { groups: Group[]; disabledFeatures: string[] }
 
 const sections = [...new Set(PERMISSIONS.map((item) => item.section))];
 
-function PermissionPicker({ selected, onToggle }: { selected: Set<string>; onToggle: (key: string) => void }) {
-  const grouped = useMemo(() => sections.map((section) => [section, PERMISSIONS.filter((item) => item.section === section)] as const), []);
+export function ToggleSwitch({ checked, onChange, disabled, label }: { checked: boolean; onChange: (value: boolean) => void; disabled?: boolean; label?: string }) {
   return (
-    <div className="access-sections">
-      {grouped.map(([section, items]) => (
-        <div key={section} className="access-section">
-          <strong className="access-section-title">{section}</strong>
-          <div className="access-grid">
-            {items.map((item: PermissionDef) => (
-              <label className="access-item" key={item.key}>
-                <input type="checkbox" checked={selected.has(item.key)} onChange={() => onToggle(item.key)} />
-                <span><strong>{item.label}</strong><small>{item.key}</small></span>
-              </label>
-            ))}
-          </div>
-        </div>
-      ))}
+    <button
+      type="button" role="switch" aria-checked={checked} aria-label={label}
+      disabled={disabled}
+      className={`toggle-switch ${checked ? 'toggle-on' : ''}`}
+      onClick={(event) => { event.preventDefault(); event.stopPropagation(); onChange(!checked); }}
+    ><span /></button>
+  );
+}
+
+function PermissionPicker({ selected, onToggle, onSet }: { selected: Set<string>; onToggle: (key: string) => void; onSet: (keys: string[], value: boolean) => void }) {
+  const [query, setQuery] = useState('');
+  const grouped = useMemo(() => sections.map((section) => [section, PERMISSIONS.filter((item) => item.section === section)] as const), []);
+  const q = query.trim().toLowerCase();
+  const visible = q
+    ? grouped.map(([section, items]) => [section, items.filter((item) => `${item.label} ${item.key}`.toLowerCase().includes(q))] as const).filter(([, items]) => items.length)
+    : grouped;
+  return (
+    <div className="perm-picker">
+      <div className="perm-toolbar">
+        <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ابحث عن صلاحية…" aria-label="بحث في الصلاحيات" />
+        <span className="perm-total">{selected.size} من {PERMISSIONS.length} مفعّلة</span>
+      </div>
+      <div className="perm-sections">
+        {visible.map(([section, items]) => {
+          const on = items.filter((item) => selected.has(item.key)).length;
+          const all = on === items.length;
+          return (
+            <section key={section} className="perm-section">
+              <header className="perm-section-head">
+                <div><strong>{section}</strong><small>{on} / {items.length}</small></div>
+                <button type="button" className="perm-all" onClick={() => onSet(items.map((item) => item.key), !all)}>{all ? 'إلغاء الكل' : 'تحديد الكل'}</button>
+              </header>
+              <div className="perm-rows">
+                {items.map((item: PermissionDef) => {
+                  const checked = selected.has(item.key);
+                  return (
+                    <div key={item.key} className={`perm-row ${checked ? 'perm-row-on' : ''}`} onClick={() => onToggle(item.key)}>
+                      <span className="perm-row-text"><strong>{item.label}</strong><small>{item.key}</small></span>
+                      <ToggleSwitch checked={checked} onChange={() => onToggle(item.key)} label={item.label} />
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })}
+        {!visible.length && <p className="form-microcopy">لا توجد صلاحية مطابقة.</p>}
+      </div>
     </div>
   );
 }
@@ -122,7 +155,7 @@ export function AccessPage() {
               <form className="form-grid" onSubmit={saveGroup}>
                 <FormField label="اسم المجموعة" required><input value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} /></FormField>
                 <FormField label="وصف مختصر"><input value={description} onChange={(e) => setDescription(e.target.value)} maxLength={300} /></FormField>
-                <PermissionPicker selected={picked} onToggle={(key) => setPicked((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; })} />
+                <PermissionPicker selected={picked} onSet={(keys, value) => setPicked((current) => { const next = new Set(current); for (const key of keys) { if (value) next.add(key); else next.delete(key); } return next; })} onToggle={(key) => setPicked((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; })} />
                 <div className="form-actions">
                   <button className="button button-primary" disabled={busy}>{busy ? 'جاري الحفظ…' : <><Plus size={16} /> {editing ? 'حفظ المجموعة' : 'إنشاء المجموعة'}</>}</button>
                   <span className="form-microcopy">{picked.size} صلاحية مختارة</span>
@@ -165,9 +198,9 @@ export function AccessPage() {
                     {PERMISSIONS.filter((item) => item.section === section).map((item) => {
                       const enabled = !disabled.has(item.key);
                       return (
-                        <div className="access-item" key={item.key}>
+                        <div className="perm-row access-item" key={item.key}>
                           <span><strong>{item.label}</strong><small>{item.path ? `${item.path} · ` : ''}{item.locked ? 'صفحة أساسية' : item.key}</small></span>
-                          <button type="button" role="switch" aria-checked={enabled} disabled={!manage || busy || item.locked} className={`toggle-switch ${enabled ? 'toggle-on' : ''}`} onClick={() => void toggleFeature(item, !enabled)}><span /></button>
+                          <ToggleSwitch checked={enabled} disabled={!manage || busy || item.locked} onChange={(value) => void toggleFeature(item, value)} label={item.label} />
                         </div>
                       );
                     })}
