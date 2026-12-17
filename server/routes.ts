@@ -14,7 +14,7 @@ import {
 import type { ConnectionStatus, ReviewRecord, ReviewStatus, SystemRole } from '../src/domain/types';
 import type { Review } from '../src/types';
 import { CALL_SCRIPT } from '../src/data/callScript';
-import { authOf, requireAuth, requireRoles } from './auth';
+import { authOf, invalidateAllAuth, invalidateAuthUser, requireAuth, requireRoles } from './auth';
 import {
   appConfiguration, GOOGLE_APPS_SCRIPT_URL, GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
   NAWRAS_BOOTSTRAP_TOKEN, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL,
@@ -1804,6 +1804,7 @@ apiRouter.post('/auth/signout-all', requireRoles(...roles), async (req, res) => 
       });
       if (!response.ok) return sendError(res, 503, 'signout_failed', 'الخادم لا يدعم إنهاء جلسات حساب آخر؛ اطلب من صاحب الحساب استخدام الزر في الإعدادات.');
     }
+    if (target === auth.userId) invalidateAllAuth(); else invalidateAuthUser(target);
     await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'user', subjectUserId: target, outcome: 'info' });
     return res.json({ ok: true, message: 'تم إنهاء جميع الجلسات. ستحتاج لتسجيل الدخول من جديد.' });
   } catch {
@@ -2209,6 +2210,7 @@ apiRouter.post('/users', requireRoles('system_admin'), async (req, res) => {
 });
 
 apiRouter.patch('/users/:id', requireRoles('system_admin'), async (req, res) => {
+  invalidateAuthUser(req.params.id);
   const parsed = updateUserSchema.safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_user_update', 'التغيير المطلوب غير صالح.');
   const actor = authOf(req);

@@ -1,6 +1,19 @@
 import type { NextFunction, Request, Response } from 'express';
 import type { SystemRole } from '../src/domain/types';
+import { createHash } from 'node:crypto';
 import { getAdminClient, getAuthClient, getUserSessionClient, ServiceConfigurationError } from './db';
+
+/** Short-lived verification cache: avoids 2 Supabase round-trips on every API call. */
+const AUTH_CACHE_MS = 90_000;
+const authCache = new Map<string, { auth: NonNullable<AuthenticatedRequest['auth']>; expiresAt: number }>();
+const authCacheKey = (token: string) => createHash('sha256').update(token).digest('hex');
+
+export function invalidateAuthUser(userId: string) {
+  for (const [key, entry] of authCache) if (entry.auth.userId === userId) authCache.delete(key);
+}
+export function invalidateAllAuth() {
+  authCache.clear();
+}
 
 export interface AuthProfile {
   userId: string;
@@ -29,6 +42,14 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   const authorization = req.header('authorization') || '';
   const match = authorization.match(/^Bearer\s+(.+)$/i);
   if (!match) return res.status(401).json({ error: { code: 'unauthorized', message: 'سجّل الدخول أولاً.' } });
+
+  const cacheKey = authCacheKey(match[1]);
+  const cached = authCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    request.auth = cached.auth;
+    return next();
+  }
+  if (cached) authCache.delete(cacheKey);
 
   try {
     const { data, error } = await getAuthClient().auth.getUser(match[1]);
@@ -61,6 +82,8 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
         mustChangePassword: row.must_change_password,
       },
     };
+    if (authCache.size > 5000) authCache.clear();
+    authCache.set(cacheKey, { auth: request.auth, expiresAt: Date.now() + AUTH_CACHE_MS });
     return next();
   } catch (error) {
     if (error instanceof ServiceConfigurationError) return res.status(503).json({ error: { code: 'service_not_configured', message: error.message } });

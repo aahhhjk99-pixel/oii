@@ -21,13 +21,27 @@ function useUnreadAlerts(token?: string, role?: SystemRole) {
         .catch(() => undefined);
     };
     load();
-    const timer = window.setInterval(load, 45_000);
+    // Poll only while the tab is visible (saves battery/data); refresh instantly when it regains focus.
+    const timer = window.setInterval(() => { if (!document.hidden) load(); }, 60_000);
     const onFocus = () => load();
     window.addEventListener('focus', onFocus);
     return () => { alive = false; window.clearInterval(timer); window.removeEventListener('focus', onFocus); };
   }, [token, role]);
   return count;
 }
+
+const routeChunkLoaders: Record<string, () => Promise<unknown>> = {
+  '/': () => import('../pages/DashboardPage'),
+  '/reviews': () => import('../pages/ReviewsPage'),
+  '/alerts': () => import('../pages/OperationalPages'),
+  '/reports': () => import('../pages/OperationalPages'),
+  '/calls': () => import('../pages/OperationalPages'),
+  '/performance': () => import('../pages/OperationalPages'),
+  '/audit': () => import('../pages/OperationalPages'),
+  '/users': () => import('../pages/OperationalPages'),
+  '/settings': () => import('../pages/OperationalPages'),
+};
+const prefetchRoute = (path: string) => { void routeChunkLoaders[path]?.().catch(() => undefined); };
 
 const roleLabel: Record<SystemRole, string> = {
   system_admin: 'مدير النظام',
@@ -91,6 +105,8 @@ export function AppShell() {
               end={'end' in rest ? rest.end : false}
               className={({ isActive }) => `nav-item ${isActive ? 'nav-item-active' : ''}`}
               onClick={() => setMobileMenuOpen(false)}
+              onMouseEnter={() => prefetchRoute(to)}
+              onFocus={() => prefetchRoute(to)}
             >
               <Icon size={19} strokeWidth={1.8} />
               <span>{label}</span>
@@ -130,7 +146,7 @@ export function AppShell() {
       </div>
 
       <nav className="mobile-bottom-nav" aria-label="التنقل السريع">
-        <NavLink to="/" end className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><LayoutDashboard size={19} /><span>الرئيسية</span></NavLink>
+        <NavLink to="/" end className={({ isActive }) => isActive ? 'mobile-nav-active' : ''} onTouchStart={() => prefetchRoute('/')}><LayoutDashboard size={19} /><span>الرئيسية</span></NavLink>
         <NavLink to="/reviews" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><ClipboardList size={19} /><span>التقييمات</span></NavLink>
         <NavLink to="/alerts" className={({ isActive }) => isActive ? 'mobile-nav-active' : ''}><Bell size={19} /><span>الإشعارات</span></NavLink>
         <button onClick={() => setMobileMenuOpen(true)}><Menu size={19} /><span>المزيد</span></button>

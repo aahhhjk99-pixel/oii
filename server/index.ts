@@ -1,4 +1,5 @@
 import express from 'express';
+import { createHash } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,12 +22,47 @@ app.use('/api', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   next();
 });
+/** Tiny in-memory cache for GET reads: instant back/forward navigation; cleared by any write. */
+const READ_FRESH_MS = 8_000;
+const readCache = new Map<string, { at: number; body: Buffer; type: string }>();
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET') { if (readCache.size) readCache.clear(); return next(); }
+  const token = (req.headers.authorization || '').slice(7);
+  if (!token) return next();
+  const key = `${createHash('sha256').update(token).digest('hex').slice(0, 24)}|${req.originalUrl}`;
+  const hit = readCache.get(key);
+  if (hit && Date.now() - hit.at < READ_FRESH_MS) {
+    res.setHeader('X-Cache', 'hit');
+    return res.type(hit.type).send(hit.body);
+  }
+  const originalJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    if (res.statusCode === 200) {
+      const buffer = Buffer.from(JSON.stringify(body));
+      if (buffer.length < 4_000_000) {
+        if (readCache.size > 3000) readCache.clear();
+        readCache.set(key, { at: Date.now(), body: buffer, type: 'application/json; charset=utf-8' });
+      }
+    }
+    return originalJson(body);
+  }) as typeof res.json;
+  return next();
+});
 app.use('/api', apiRouter);
 app.use('/api', (_req, res) => res.status(404).json({ error: { code: 'not_found', message: 'المسار المطلوب غير موجود.' } }));
 
 if (isProduction) {
   const clientRoot = path.join(projectRoot, 'dist/client');
-  app.use(express.static(clientRoot, { index: false, maxAge: '1h' }));
+  app.use(express.static(clientRoot, {
+    index: false,
+    setHeaders: (res, filePath) => {
+      if (/[.-][a-z0-9]{8,}\.[a-z0-9]+$/i.test(filePath.split(/[\\/]/).pop() || '')) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+      }
+    },
+  }));
   app.get(/.*/, (req, res, next) => {
     if (req.path.startsWith('/api/')) return next();
     res.setHeader('Cache-Control', 'no-store');
