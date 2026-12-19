@@ -11,10 +11,23 @@
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" />
     <link rel="icon" type="image/svg+xml" href="/assets/nawras-mark.svg" />
     <title>النورس | متابعة الجودة</title>
+    <script>
+      (function () {
+        try {
+          if (localStorage.getItem('nawras-theme') === 'dark') {
+            document.documentElement.setAttribute('data-theme', 'dark');
+            var m = document.querySelector('meta[name="theme-color"]');
+            if (m) m.setAttribute('content', '#16121b');
+          }
+        } catch (e) {}
+      })();
+    </script>
     <style>
       html, body { margin: 0; background: #f6f2f8; }
       #boot { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #f6f2f8; }
       #boot span { width: 42px; height: 42px; border-radius: 50%; border: 3px solid #e3d6ea; border-top-color: #5b2f7a; animation: nawras-spin .8s linear infinite; }
+      html[data-theme="dark"], html[data-theme="dark"] body, html[data-theme="dark"] #boot { background: #16121b; }
+      html[data-theme="dark"] #boot span { border-color: #3d3448; border-top-color: #a07dc4; }
       @keyframes nawras-spin { to { transform: rotate(360deg); } }
     </style>
   </head>

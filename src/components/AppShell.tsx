@@ -1,9 +1,9 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { getLang, setLang } from '../lib/i18n';
+import { getTheme, setTheme, applyTheme } from '../lib/theme';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, BarChart3, Bell, BookOpen, KeySquare, Languages, ClipboardList, FileClock, LayoutDashboard,
-  LogOut, Menu, Phone, Settings, ShieldCheck, Star, Trophy, Users, X,
+  Activity, BarChart3, Bell, BookOpen, ClipboardList, FileClock, KeySquare, Languages, LayoutDashboard, LogOut, Menu, Moon, Phone, Settings, ShieldCheck, Star, Sun, Trophy, Users, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type { SystemRole } from '../domain/types';
@@ -91,6 +91,8 @@ const pageTitles: Array<[string, string]> = [
 export function AppShell() {
   const { profile, signOut, config, session, can } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [theme, setThemeState] = useState<'light' | 'dark'>(() => getTheme());
+  useEffect(() => { applyTheme(theme); }, [theme]);
   const location = useLocation();
   const navigate = useNavigate();
   // Reopen the page (or ticket / filtered list) the user was on when the browser was closed.
@@ -166,6 +168,7 @@ export function AppShell() {
             <div className="breadcrumb"><span>النورس</span><i>/</i><strong>{title}</strong></div>
           </div>
           <div className="topbar-end">
+            <button type="button" className="icon-button theme-toggle" title={theme === 'dark' ? 'التبديل إلى الوضع النهاري' : 'التبديل إلى الوضع الليلي'} aria-label="تبديل الوضع الليلي" onClick={() => { const next = theme === 'dark' ? 'light' : 'dark'; setTheme(next); setThemeState(next); }}>{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button>
             {can('widget_language_switch') && <button type="button" className="icon-button" title={getLang() === 'en' ? 'التبديل إلى العربية' : 'Switch to English'} aria-label="Switch language" onClick={() => { const next = getLang() === 'en' ? 'ar' : 'en'; setLang(next); window.location.reload(); }}><Languages size={18} /></button>}
             <Link to="/alerts" className="topbar-alert" aria-label={unread ? `التنبيهات (${unread} غير مقروءة)` : 'التنبيهات'}><Bell size={19} />{unread > 0 && <span className="topbar-alert-dot topbar-alert-count">{unreadLabel}</span>}</Link>
             <div className="user-chip">

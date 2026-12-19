@@ -74,11 +74,11 @@ export function DashboardPage() {
             <div className="chart-wrap">
               <ResponsiveContainer width="100%" height={260}>
                 <BarChart data={m.repeatedStores} layout="vertical" margin={{ top: 8, right: 12, left: 0, bottom: 8 }}>
-                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#ebe6ee" />
-                  <XAxis type="number" allowDecimals={false} tick={{ fill: '#7b7283', fontSize: 12 }} />
-                  <YAxis type="category" dataKey="store" width={112} tick={{ fill: '#51475b', fontSize: 12 }} />
-                  <Tooltip cursor={{ fill: '#f8f5fa' }} />
-                  <Bar dataKey="count" name="عدد التقييمات" fill="#735394" radius={[0, 6, 6, 0]} barSize={22} />
+                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="var(--line)" />
+                  <XAxis type="number" allowDecimals={false} tick={{ fill: 'var(--text-3)', fontSize: 12 }} />
+                  <YAxis type="category" dataKey="store" width={112} tick={{ fill: 'var(--text-2)', fontSize: 12 }} />
+                  <Tooltip cursor={{ fill: 'var(--plum-soft)' }} />
+                  <Bar dataKey="count" name="عدد التقييمات" fill="var(--plum)" radius={[0, 6, 6, 0]} barSize={22} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
