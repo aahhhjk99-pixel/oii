@@ -551,6 +551,61 @@ apiRouter.post('/me/password-changed', async (req, res) => {
   }
 });
 
+apiRouter.put('/my-profile', async (req, res) => {
+  const auth = authOf(req);
+  const parsed = z.object({ fullName: z.string().trim().min(2).max(120) }).strict().safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_profile', 'الاسم مطلوب (حرفان على الأقل).');
+  try {
+    const admin = getAdminClient();
+    const { data: previous, error: readError } = await admin.from('app_users').select('full_name,deleted_at').eq('user_id', auth.userId).maybeSingle();
+    if (readError || !previous) return sendError(res, 404, 'user_not_found', 'الحساب غير موجود.');
+    if ((previous as { deleted_at?: string | null }).deleted_at) return sendError(res, 409, 'account_deleted', 'الحساب محذوف.');
+    const oldName = String((previous as { full_name?: string }).full_name || '');
+    if (oldName === parsed.data.fullName) return res.json({ ok: true, fullName: oldName });
+    const { error } = await admin.from('app_users').update({ full_name: parsed.data.fullName, updated_at: new Date().toISOString() }).eq('user_id', auth.userId);
+    if (error) return sendError(res, 503, 'profile_update_failed', 'تعذر حفظ الاسم.');
+    invalidateAuthUser(auth.userId);
+    await addAudit({ actorUserId: auth.userId, eventType: 'user_updated', subjectType: 'user', subjectUserId: auth.userId, changedColumns: ['full_name'], oldValues: { full_name: oldName }, newValues: { full_name: parsed.data.fullName } });
+    return res.json({ ok: true, fullName: parsed.data.fullName });
+  } catch (error) {
+    if (error instanceof ServiceConfigurationError) return sendError(res, 503, 'service_not_configured', 'قاعدة التشغيل غير جاهزة.');
+    return sendError(res, 503, 'profile_update_failed', 'تعذر حفظ الاسم.');
+  }
+});
+
+const selfPasswordAttempts = new Map<string, { count: number; until: number }>();
+apiRouter.post('/my-profile/password', async (req, res) => {
+  const auth = authOf(req);
+  const parsed = z.object({ currentPassword: z.string().min(1).max(200), newPassword: z.string().min(12).max(200) }).strict().safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_password', 'كلمة المرور الجديدة لازم 12 حرفاً على الأقل.');
+  if (parsed.data.currentPassword === parsed.data.newPassword) return sendError(res, 400, 'password_unchanged', 'كلمة المرور الجديدة مطابقة للحالية.');
+  const now = Date.now();
+  const attempt = selfPasswordAttempts.get(auth.userId);
+  if (attempt && attempt.count >= 5 && now < attempt.until) return sendError(res, 429, 'too_many_attempts', 'محاولات كثيرة؛ حاول بعد دقائق.');
+  try {
+    const email = auth.profile.email;
+    const { error: verifyError } = await getAuthClient().auth.signInWithPassword({ email, password: parsed.data.currentPassword });
+    if (verifyError) {
+      const next = attempt && now < attempt.until ? { count: attempt.count + 1, until: attempt.until } : { count: 1, until: now + 10 * 60_000 };
+      selfPasswordAttempts.set(auth.userId, next);
+      await addAudit({ actorUserId: auth.userId, eventType: 'password_change_completed', subjectType: 'user', subjectUserId: auth.userId, outcome: 'failure' });
+      return sendError(res, 400, 'wrong_password', 'كلمة المرور الحالية غير صحيحة.');
+    }
+    selfPasswordAttempts.delete(auth.userId);
+    const admin = getAdminClient();
+    const { error: updateError } = await admin.auth.admin.updateUserById(auth.userId, { password: parsed.data.newPassword });
+    if (updateError) return sendError(res, 400, 'user_password_failed', 'تعذر تعيين كلمة المرور الجديدة.');
+    const { data: profile } = await admin.from('app_users').select('must_change_password').eq('user_id', auth.userId).maybeSingle();
+    const wasForced = Boolean((profile as { must_change_password?: boolean } | null)?.must_change_password);
+    await admin.from('app_users').update({ must_change_password: false, updated_at: new Date().toISOString() }).eq('user_id', auth.userId);
+    await addAudit({ actorUserId: auth.userId, eventType: 'password_change_completed', subjectType: 'user', subjectUserId: auth.userId, changedColumns: wasForced ? ['password_reset', 'must_change_password'] : ['password_reset'], newValues: { password_reset: new Date().toISOString() } });
+    return res.json({ ok: true });
+  } catch (error) {
+    if (error instanceof ServiceConfigurationError) return sendError(res, 503, 'service_not_configured', 'قاعدة التشغيل غير جاهزة.');
+    return sendError(res, 503, 'user_password_failed', 'تعذر تغيير كلمة المرور.');
+  }
+});
+
 apiRouter.get('/dashboard', requirePerm('page_dashboard'), async (_req, res) => {
   try {
     const dataset = await readReviewsFromAppsScript();

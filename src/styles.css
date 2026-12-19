@@ -904,3 +904,23 @@ html, body { overflow-x: clip; max-width: 100%; }
 .theme-toggle:hover { color: var(--plum); border-color: var(--plum); }
 .theme-toggle svg { transition: transform .3s ease; }
 .theme-toggle:hover svg { transform: rotate(18deg); }
+
+/* ---------- My profile ---------- */
+.profile-grid { display: grid; grid-template-columns: minmax(240px, .6fr) minmax(0, 1.4fr); gap: 16px; align-items: start; }
+.profile-side, .profile-main { display: grid; gap: 16px; }
+.profile-identity { display: flex; align-items: center; gap: 12px; }
+.profile-identity .user-avatar-large { width: 52px; height: 52px; flex: 0 0 52px; font-size: 20px; }
+.profile-identity strong, .profile-identity small { display: block; }
+.profile-identity strong { font-size: 14px; }
+.profile-identity small { color: var(--muted); font-size: 11px; margin: 3px 0 8px; overflow-wrap: anywhere; }
+.theme-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.theme-choice button { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 14px 8px; border: 1px solid var(--input-line); border-radius: 12px; background: var(--surface); color: var(--text-2); font-size: 11px; font-weight: 600; transition: border-color .2s, background .2s, color .2s; }
+.theme-choice button:hover { border-color: var(--plum); color: var(--plum); }
+.theme-choice button.is-on { border-color: var(--plum); background: var(--plum-soft); color: var(--plum-dark); box-shadow: 0 0 0 3px rgba(126,91,158,.12); }
+.user-chip-link { border-radius: 12px; padding: 4px 6px; transition: background .16s; }
+.user-chip-link:hover { background: var(--surface-soft); }
+@media (max-width: 900px) { .profile-grid { grid-template-columns: 1fr; } .profile-side { order: 2; } }
+
+/* Smooth theme switch */
+html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after { transition: background-color .45s ease, color .45s ease, border-color .45s ease, box-shadow .45s ease, fill .45s ease, stroke .45s ease !important; transition-delay: 0s !important; }
+@media (prefers-reduced-motion: reduce) { html.theme-switching * { transition: none !important; } }

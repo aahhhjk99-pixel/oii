@@ -3,7 +3,7 @@ import { getLang, setLang } from '../lib/i18n';
 import { getTheme, setTheme, applyTheme } from '../lib/theme';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, BarChart3, Bell, BookOpen, ClipboardList, FileClock, KeySquare, Languages, LayoutDashboard, LogOut, Menu, Moon, Phone, Settings, ShieldCheck, Star, Sun, Trophy, Users, X,
+  Activity, BarChart3, Bell, BookOpen, ClipboardList, FileClock, KeySquare, Languages, LayoutDashboard, LogOut, Menu, Moon, Phone, Settings, ShieldCheck, Star, Sun, Trophy, UserCog, Users, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type { SystemRole } from '../domain/types';
@@ -70,6 +70,7 @@ const navigation = [
   { to: '/', label: 'لوحة التحكم', icon: LayoutDashboard, perm: 'page_dashboard', end: true },
   { to: '/reviews', label: 'التقييمات', icon: Star, perm: 'page_reviews' },
   { to: '/achievements', label: 'إنجازاتي', icon: Trophy, perm: '' },
+  { to: '/profile', label: 'إعدادات حسابي', icon: UserCog, perm: '' },
   { to: '/alerts', label: 'الإشعارات', icon: Bell, perm: 'page_alerts' },
   { to: '/reports', label: 'التقارير', icon: BarChart3, perm: 'page_reports' },
   { to: '/calls', label: 'الاتصالات', icon: Phone, perm: 'page_calls' },
@@ -84,7 +85,7 @@ const navigation = [
 
 const pageTitles: Array<[string, string]> = [
   ['/reviews/', 'تفاصيل التقييم'], ['/reviews', 'التقييمات'], ['/calls', 'الاتصالات ومحاولات المتابعة'], ['/alerts', 'الإشعارات'],
-  ['/achievements', 'إنجازاتي'],   ['/reports', 'التقارير'], ['/performance', 'لوحة الأداء'], ['/preferences', 'تفضيلات الإشعارات'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'],
+  ['/achievements', 'إنجازاتي'], ['/profile', 'إعدادات حسابي'],   ['/reports', 'التقارير'], ['/performance', 'لوحة الأداء'], ['/preferences', 'تفضيلات الإشعارات'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'],
   ['/help', 'دليل الاستخدام'], ['/users', 'إدارة الحسابات'], ['/access', 'المجموعات والصلاحيات'], ['/settings', 'الإعدادات'], ['/', 'لوحة التحكم'],
 ];
 
@@ -171,10 +172,10 @@ export function AppShell() {
             <button type="button" className="icon-button theme-toggle" title={theme === 'dark' ? 'التبديل إلى الوضع النهاري' : 'التبديل إلى الوضع الليلي'} aria-label="تبديل الوضع الليلي" onClick={() => { const next = theme === 'dark' ? 'light' : 'dark'; setTheme(next); setThemeState(next); }}>{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button>
             {can('widget_language_switch') && <button type="button" className="icon-button" title={getLang() === 'en' ? 'التبديل إلى العربية' : 'Switch to English'} aria-label="Switch language" onClick={() => { const next = getLang() === 'en' ? 'ar' : 'en'; setLang(next); window.location.reload(); }}><Languages size={18} /></button>}
             <Link to="/alerts" className="topbar-alert" aria-label={unread ? `التنبيهات (${unread} غير مقروءة)` : 'التنبيهات'}><Bell size={19} />{unread > 0 && <span className="topbar-alert-dot topbar-alert-count">{unreadLabel}</span>}</Link>
-            <div className="user-chip">
+            <Link to="/profile" className="user-chip user-chip-link" title="إعدادات حسابي">
               <span className="user-avatar">{initial}</span>
               <span className="user-chip-copy"><strong>{profile?.fullName || 'مستخدم'}</strong><small>{profile ? roleLabel[profile.role] : ''}</small></span>
-            </div>
+            </Link>
           </div>
         </header>
         <main className="page-content"><Suspense fallback={<LoadingState label="جاري تحميل الصفحة" />}><Outlet /></Suspense></main>

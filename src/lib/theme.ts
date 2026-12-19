@@ -13,7 +13,18 @@ export function applyTheme(mode: ThemeMode) {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLOR[mode]);
 }
 
+let switchTimer: number | undefined;
+
+/** Applies the theme with a smooth colour transition (unless the user prefers reduced motion). */
 export function setTheme(mode: ThemeMode) {
   try { localStorage.setItem(KEY, mode); } catch { /* storage unavailable */ }
+  const root = document.documentElement;
+  if ((root.dataset.theme === 'dark') === (mode === 'dark')) { applyTheme(mode); return; }
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  if (!reduced) {
+    root.classList.add('theme-switching');
+    window.clearTimeout(switchTimer);
+    switchTimer = window.setTimeout(() => root.classList.remove('theme-switching'), 520);
+  }
   applyTheme(mode);
 }
