@@ -66,6 +66,16 @@ interface PendingCellWrite {
   expectedValues: Partial<Record<GeneralCellColumn, string | null>>;
 }
 
+const MERCHANT_WAIT_STATUS = 'بانتظار رد التاجر';
+const FOLLOWUP_STATUS_OPTIONS = [...SHEET_LISTS.followupStatus, MERCHANT_WAIT_STATUS];
+
+/** Form state from a loaded review: a ticket parked in merchant wait shows that operational status. */
+function formFromDetail(detail: ReviewDetailResponse): FollowupForm {
+  const form = reviewToForm(detail.review);
+  if (detail.merchantWait) form.followupStatus = MERCHANT_WAIT_STATUS;
+  return form;
+}
+
 const baseForm: FollowupForm = {
   contactedAt: '', connectionStatus: '', dissatisfactionReason: '', responsibleParty: '',
   issueOngoing: '', actionTaken: '', satisfaction: '', traderStatus: '', traderNotes: '',
@@ -167,7 +177,7 @@ export function ReviewDetailPage() {
       const normalized = normalizeDetail(response);
       setDetail(normalized);
       setScript(callScript);
-      setForm(reviewToForm(normalized.review));
+      setForm(formFromDetail(normalized));
       const initialCells = Object.fromEntries(GENERAL_CELL_COLUMNS.map((column) => [column, initialCellInput(column, normalized.cellEditValues[column], normalized.cellValues[column])]));
       setCellForm(initialCells);
       setCellBaselineForm(initialCells);
@@ -204,6 +214,8 @@ export function ReviewDetailPage() {
       const expectedValues: PendingWrite['expectedValues'] = {};
       for (const [field, reviewField] of mapping) {
         if (!detail.permissionsAvailable || !detail.editableColumns.includes(FOLLOWUP_COLUMN_BY_FIELD[field])) continue;
+        // Merchant wait is an operational state (not a sheet value); handled separately below.
+        if (field === 'followupStatus' && form.followupStatus === MERCHANT_WAIT_STATUS) continue;
         const next = form[field];
         const previous = detail.review[reviewField] as string | null;
         if (next !== (previous || '')) {
@@ -212,24 +224,40 @@ export function ReviewDetailPage() {
         }
       }
       if (Object.keys(changes).length === 0) {
-        setSuccess('ما فيش تغييرات جديدة للحفظ.');
-        setBusy(false);
-        return;
+        const wanted = form.followupStatus === MERCHANT_WAIT_STATUS;
+        if (wanted === Boolean(detail.merchantWait)) {
+          setSuccess('ما فيش تغييرات جديدة للحفظ.');
+          setBusy(false);
+          return;
+        }
+        payload = null;
+      } else {
+        payload = { requestId: crypto.randomUUID(), changes, expectedValues };
+        setPendingWrite(payload);
       }
-      payload = { requestId: crypto.randomUUID(), changes, expectedValues };
-      setPendingWrite(payload);
     }
+    const merchantTarget = form.followupStatus === MERCHANT_WAIT_STATUS;
+    const merchantToggle = merchantTarget !== Boolean(detail.merchantWait);
     try {
-      const result = await apiFetch<{ status: string; message: string }>(
-        `/api/reviews/${encodeURIComponent(ticketNumber)}/updates`, session?.access_token,
-        { method: 'POST', body: JSON.stringify(payload) },
-      );
-      setPendingWrite(null);
-      setSuccess(result.message || 'تم حفظ التحديث.');
+      let message = '';
+      if (payload) {
+        const result = await apiFetch<{ status: string; message: string }>(
+          `/api/reviews/${encodeURIComponent(ticketNumber)}/updates`, session?.access_token,
+          { method: 'POST', body: JSON.stringify(payload) },
+        );
+        setPendingWrite(null);
+        message = result.message || 'تم حفظ التحديث.';
+      }
+      if (merchantToggle) {
+        await apiFetch(`/api/reviews/${encodeURIComponent(ticketNumber)}/merchant-wait`, session?.access_token,
+          { method: 'POST', body: JSON.stringify({ waiting: merchantTarget }) });
+        message = merchantTarget ? 'تم نقل التذكرة إلى «بانتظار رد التاجر».' : 'تم إرجاع التذكرة إلى القائمة.';
+      }
+      setSuccess(message);
       try {
         const fresh = normalizeDetail(await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token));
         setDetail(fresh);
-        setForm(reviewToForm(fresh.review));
+        setForm(formFromDetail(fresh));
         const freshCells = Object.fromEntries(GENERAL_CELL_COLUMNS.map((column) => [column, initialCellInput(column, fresh.cellEditValues[column], fresh.cellValues[column])]));
         setCellForm(freshCells);
         setCellBaselineForm(freshCells);
@@ -282,7 +310,7 @@ export function ReviewDetailPage() {
       try {
         const fresh = normalizeDetail(await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token));
         setDetail(fresh);
-        setForm(reviewToForm(fresh.review));
+        setForm(formFromDetail(fresh));
         const freshCells = Object.fromEntries(GENERAL_CELL_COLUMNS.map((column) => [column, initialCellInput(column, fresh.cellEditValues[column], fresh.cellValues[column])]));
         setCellForm(freshCells);
         setCellBaselineForm(freshCells);
@@ -301,7 +329,7 @@ export function ReviewDetailPage() {
   async function reloadDetail() {
     const fresh = normalizeDetail(await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token));
     setDetail(fresh);
-    setForm(reviewToForm(fresh.review));
+    setForm(formFromDetail(fresh));
   }
 
   async function recordAttempt(event: FormEvent) {
@@ -507,7 +535,7 @@ export function ReviewDetailPage() {
                 <ComboSelect label="الإجراء المتخذ" value={form.actionTaken} values={SHEET_LISTS.actionTaken} onChange={(v) => update('actionTaken', v)} disabled={!detail.editableColumns.includes('P')} />
                 <ComboSelect label="الرضا بعد الاتصال" value={form.satisfaction} values={SHEET_LISTS.satisfaction} onChange={(v) => update('satisfaction', v)} disabled={!detail.editableColumns.includes('Q')} />
                 <ComboSelect label="وضع التاجر" value={form.traderStatus} values={SHEET_LISTS.traderStatus} onChange={(v) => update('traderStatus', v)} disabled={!detail.editableColumns.includes('R')} />
-                <ListSelect label="حالة المتابعة" value={form.followupStatus} values={SHEET_LISTS.followupStatus} onChange={(v) => update('followupStatus', v)} disabled={!detail.editableColumns.includes('T')} />
+                <ListSelect label="حالة المتابعة" value={form.followupStatus} values={FOLLOWUP_STATUS_OPTIONS} onChange={(v) => update('followupStatus', v)} disabled={!detail.editableColumns.includes('T')} />
                 <FormField label="الموظف الذي اتصل"><input value={form.contactedBy} onChange={(event) => update('contactedBy', event.target.value)} maxLength={160} disabled={!detail.editableColumns.includes('U')} /></FormField>
                 <div className="form-field field-wide"><FormField label="ملاحظات التاجر وخطة المتابعة" hint="إذا ظلت المشكلة قائمة، دوّن هنا الخطوة التالية. لا تُدخل بيانات مالية أو وعوداً غير مصرح بها."><textarea rows={4} value={form.traderNotes} onChange={(event) => update('traderNotes', event.target.value)} maxLength={3000} placeholder="اكتب ملاحظة التاجر وخطوة المتابعة عند الحاجة…" disabled={!detail.editableColumns.includes('S')} /></FormField></div>
                 </fieldset>

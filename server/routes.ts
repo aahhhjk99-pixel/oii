@@ -1700,7 +1700,7 @@ apiRouter.get('/calls/queue', requirePerm('page_calls'), async (req, res) => {
     else if (filter === 'unassigned') items = items.filter((item) => !item.assignment);
     else if (filter === 'overdue') items = items.filter((item) => item.review.slaState === 'overdue');
     else if (filter === 'callback') items = items.filter((item) => item.callbackAt && Date.parse(item.callbackAt) <= now && !item.answered);
-    else if (filter === 'merchant_wait') items = items.filter((item) => item.merchantWait && !item.answered);
+    else if (filter === 'merchant_wait') items = items.filter((item) => item.merchantWait);
     else items = items.filter((item) => !item.answered && !item.merchantWait);
     // Always send an explicit response: a bare `return array` never ends the request in Express 5.
     return res.json({ items: items.map((item) => ({ ...item, nextStep: nextStepFor(item as never), idleHours: idleHoursFor(item as never) })) });
@@ -2009,6 +2009,10 @@ apiRouter.post('/reviews/:ticketNumber/merchant-wait', requirePerm('page_calls')
     const dataset = await readReviewsFromAppsScript();
     const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
     if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
+    const targetReview = dataset.allRecords.find((row) => row.ticketNumber === ticketNumber);
+    if (parsed.data.waiting && targetReview?.followupStatus === 'مغلق') {
+      return sendError(res, 409, 'followup_closed', 'التذكرة مغلقة في الشيت؛ لا تُنقل إلى انتظار رد التاجر.');
+    }
     await ensureReviewReceipt(ticketNumber, new Date().toISOString());
     if (parsed.data.waiting) {
       const { error } = await admin.from('ticket_merchant_wait').upsert({

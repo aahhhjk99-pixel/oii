@@ -485,7 +485,7 @@ export function CallsPage() {
     overdue: queueItems.filter((item) => item.review.slaState === 'overdue').length,
     mine: queueItems.filter((item) => item.assignment?.userId === profile?.userId).length,
     callback: queueItems.filter((item) => item.callbackAt && Date.parse(item.callbackAt) <= Date.now()).length,
-    merchantWait: queueItems.filter((item) => item.merchantWait && !item.answered).length,
+    merchantWait: queueItems.filter((item) => item.merchantWait).length,
   };
 
   return (
