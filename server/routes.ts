@@ -553,6 +553,7 @@ apiRouter.post('/me/password-changed', async (req, res) => {
 apiRouter.get('/dashboard', requirePerm('page_dashboard'), async (_req, res) => {
   try {
     const dataset = await readReviewsFromAppsScript();
+    applyMerchantWaitStatus(dataset.records, await loadMerchantWaitSet());
     const computed = calculateDashboardMetrics(dataset.records.map(toAnalyticsRecord), dataset.syncedAt);
     const statusPriority: Record<string, number> = { overdue: 0, due_soon: 1, on_track: 2, unknown: 3 };
     const latestActivity = dataset.records
@@ -618,13 +619,8 @@ apiRouter.get('/reviews', requirePerm('page_reviews'), async (req, res) => {
     const priorityFilter = listFilter('priority');
     const dateFrom = listFilter('from');
     const dateTo = listFilter('to');
-    const manualWait = new Set<string>();
-    if (selectedStatus === 'بانتظار رد التاجر') {
-      try {
-        const { data } = await getAdminClient().from('ticket_merchant_wait').select('ticket_number').limit(20000);
-        for (const row of data || []) manualWait.add(String(row.ticket_number));
-      } catch { /* filter unavailable: fall back to derived status */ }
-    }
+    const manualWait = await loadMerchantWaitSet();
+    applyMerchantWaitStatus(dataset.records, manualWait);
     let priorityByTicket = new Map<string, string>();
     if (priorityFilter) {
       try {
@@ -645,9 +641,7 @@ apiRouter.get('/reviews', requirePerm('page_reviews'), async (req, res) => {
         if (dateTo && day > dateTo) return false;
       }
       if (selectedStatus === 'متأخر' && review.slaState !== 'overdue') return false;
-      if (selectedStatus === 'بانتظار رد التاجر' && manualWait.has(review.ticketNumber)) return true;
-      if (selectedStatus && selectedStatus !== 'متأخر'
-        && review.followupStatus !== selectedStatus && review.operationalStatus !== selectedStatus) return false;
+      if (selectedStatus && selectedStatus !== 'متأخر' && review.operationalStatus !== selectedStatus) return false;
       if (activeFilters.some(([value, pick]) => (pick(review) ?? '') !== value)) return false;
       if (!query) return true;
       const searchable = [review.ticketNumber, review.orderCode, review.store, review.category, review.ticketSubject,
@@ -689,6 +683,7 @@ apiRouter.get('/reviews/:ticketNumber', requirePerm('page_review_detail', 'page_
     const formulaColumns = dataset.formulaColumnsByTicket.get(review.ticketNumber) || [];
     const auth = authOf(req);
     const access = await writableColumnsForUser(auth.userId, auth.profile.role, formulaColumns);
+    applyMerchantWaitStatus([review], await loadMerchantWaitSet());
     return res.json({
       review,
       expectedValues: formValuesFromDisplay(displayValues),
@@ -1186,6 +1181,7 @@ apiRouter.post('/reviews/:ticketNumber/calls', requirePerm('act_log_calls'), (_r
 apiRouter.get('/reports', requirePerm('page_reports'), async (_req, res) => {
   try {
     const dataset = await readReviewsFromAppsScript();
+    applyMerchantWaitStatus(dataset.records, await loadMerchantWaitSet());
     const countBy = (select: (review: Review) => string | null) => {
       const counts = new Map<string, number>();
       for (const review of dataset.records) {
@@ -1617,6 +1613,28 @@ function idleHoursFor(item: { lastAttemptAt: string | null; review: { firstSeenA
   return Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
 }
 
+const MERCHANT_WAIT_STATUS = 'بانتظار رد التاجر';
+type StatusRecord = { ticketNumber: string; followupStatus: string | null; operationalStatus: string | null };
+
+/** Tickets the staff explicitly moved to "waiting for the merchant"; closed ones never count. */
+async function loadMerchantWaitSet(): Promise<Set<string>> {
+  const set = new Set<string>();
+  try {
+    const { data } = await getAdminClient().from('ticket_merchant_wait').select('ticket_number').limit(20000);
+    for (const row of data || []) set.add(String(row.ticket_number));
+  } catch { /* unavailable: nobody is waiting */ }
+  return set;
+}
+
+function applyMerchantWaitStatus<T extends StatusRecord>(records: T[], wait: Set<string>): T[] {
+  for (const record of records) {
+    record.operationalStatus = record.followupStatus !== 'مغلق' && wait.has(record.ticketNumber)
+      ? MERCHANT_WAIT_STATUS
+      : (record.followupStatus || 'جديد');
+  }
+  return records;
+}
+
 async function buildCallQueueItems(): Promise<Array<Record<string, any>>> {
     const dataset = await readReviewsFromAppsScript();
     const open = dataset.records.filter((review) => review.followupStatus !== 'مغلق');
@@ -1686,6 +1704,9 @@ async function buildCallQueueItems(): Promise<Array<Record<string, any>>> {
       || (priority[a.review.slaState] - priority[b.review.slaState])
       || Date.parse(a.review.contactBefore || '') - Date.parse(b.review.contactBefore || '')
       || a.attemptsUsed - b.attemptsUsed);
+    for (const item of items) {
+      item.review.operationalStatus = item.review.followupStatus !== 'مغلق' && item.merchantWait ? MERCHANT_WAIT_STATUS : (item.review.followupStatus || 'جديد');
+    }
     return items.map((item) => ({ ...item, nextStep: nextStepFor(item as any), idleHours: idleHoursFor(item as any) }));
 
 }

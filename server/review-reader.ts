@@ -188,9 +188,8 @@ function mapReviewRow(row: unknown[], display: string[], now: string | Date): Re
     firstSeenAt: null,
     arrivalTimeKnown: false,
     slaState: sla.state,
-    operationalStatus: followupStatus !== 'مغلق' && contactBefore
-      ? 'بانتظار رد التاجر'
-      : followupStatus,
+    // Operational status is derived later from the merchant-wait table (set by staff), not the sheet.
+    operationalStatus: followupStatus,
   };
 }
 
