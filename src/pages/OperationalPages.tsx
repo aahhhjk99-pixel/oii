@@ -979,6 +979,7 @@ export function SettingsPage() {
           {signOutMessage && <Notice title="تعذر تنفيذ الطلب" tone="danger">{signOutMessage}</Notice>}
           <div className="form-actions"><button className="button button-outline button-danger-outline" disabled={signOutBusy} onClick={() => void signOutAllDevices()}><LogOut size={15} /> {signOutBusy ? 'جاري الإنفاذ…' : 'تسجيل الخروج من كل الأجهزة'}</button></div>
         </Panel>
+        <KpiTargetsPanel token={session?.access_token} />
       </div>
       <Panel title="سياسة المزامنة" className="sync-policy-panel">
         <ol className="sync-policy-list"><li><span>1</span>قراءة المصدر والتحقق من تفرّد رقم التذكرة.</li><li><span>2</span>إيقاف التحديث عند وجود رقم مكرر أو تعارض خلايا.</li><li><span>3</span>الكتابة المعتمدة خلوية: A وC:U، باستثناء B والعناوين والصيغ؛ صلاحيات الأعمدة منفصلة لكل حساب.</li><li><span>4</span>تسجيل النتيجة والفاعل والقيم السابقة والجديدة في سجل التدقيق.</li></ol>
@@ -1009,4 +1010,57 @@ function auditLabel(value: string) {
     note_added: 'إضافة ملاحظة', note_deleted: 'حذف ملاحظة', priority_changed: 'تغيير أولوية', login_alert: 'دخول جديد', signout_all: 'خروج من كل الأجهزة', notifications_archived: 'أرشفة إشعارات قديمة', password_change_completed: 'تغيير كلمة المرور', user_deleted: 'حذف حساب', user_updated: 'تعديل بيانات حساب', user_email_changed: 'تغيير بريد الحساب', user_password_reset: 'إعادة تعيين كلمة المرور', permission_group_created: 'إنشاء مجموعة صلاحيات', permission_group_updated: 'تعديل مجموعة صلاحيات', permission_group_deleted: 'حذف مجموعة صلاحيات', user_permissions_changed: 'تغيير صلاحيات حساب', feature_toggled: 'تشغيل/إيقاف مكون',
   };
   return labels[value] || value;
+}
+
+
+const KPI_TARGET_FIELDS: Array<{ key: 'reachRate' | 'slaOnTime' | 'firstTouch' | 'firstTouchResolution' | 'qualityClosure'; label: string; hint: string }> = [
+  { key: 'reachRate', label: 'نسبة الوصول للتاجر', hint: 'تم الرد ÷ مجموع المحاولات' },
+  { key: 'slaOnTime', label: 'الإغلاق قبل المهلة', hint: 'من التذاكر اللي أغلقت' },
+  { key: 'firstTouch', label: 'الاستلام خلال 24 ساعة', hint: 'من تاريخ التقييم لأول عمل على التذكرة' },
+  { key: 'firstTouchResolution', label: 'الحل من أول لمسة', hint: 'إغلاق خلال محاولتين بدون انتظار التاجر' },
+  { key: 'qualityClosure', label: 'إغلاق سليم', hint: 'المشكلة انتهت والرضا مسجّل' },
+];
+
+/** System admin only: daily KPI targets used by the quality score on «إنجازاتي». */
+function KpiTargetsPanel({ token }: { token?: string }) {
+  const { can } = useAuth();
+  const canEdit = can('page_settings');
+  const { data, error, loading, refresh } = useRefreshable<{ targets: Record<string, number>; updatedAt: string | null }>('/api/kpi/settings', token);
+  const [draft, setDraft] = useState<Record<string, number>>({});
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [saveError, setSaveError] = useState('');
+  useEffect(() => { if (data?.targets) setDraft({ ...data.targets }); }, [data]);
+  async function save() {
+    setBusy(true); setMessage(''); setSaveError('');
+    try {
+      await apiFetch('/api/kpi/settings', token, { method: 'PUT', body: JSON.stringify({ targets: draft }) });
+      setMessage('تم حفظ أهداف المؤشرات.');
+      refresh(true);
+    } catch (reason) {
+      setSaveError(reason instanceof ApiError ? reason.message : 'تعذر حفظ الأهداف.');
+    } finally { setBusy(false); }
+  }
+  return (
+    <Panel title="أهداف مؤشرات جودة الدعم" subtitle="تُستخدم في درجة الجودة اليومية داخل صفحة «إنجازاتي». القيمة نسبة مئوية من 0 إلى 100.">
+      {loading && !data ? <LoadingState label="جاري تحميل الأهداف" /> : error ? <ServiceUnavailable error={error} subject="أهداف المؤشرات" /> : data ? (
+        <>
+          <div className="form-grid">
+            {KPI_TARGET_FIELDS.map((field) => (
+              <FormField key={field.key} label={field.label} hint={field.hint}>
+                <input type="number" min={0} max={100} step={1} value={draft[field.key] ?? ''} disabled={!canEdit || busy}
+                  onChange={(event) => setDraft((current) => ({ ...current, [field.key]: Number(event.target.value) }))} />
+              </FormField>
+            ))}
+          </div>
+          {canEdit ? (
+            <div className="form-actions"><button type="button" className="button button-primary button-small" disabled={busy} onClick={() => void save()}>{busy ? 'جاري الحفظ…' : 'حفظ الأهداف'}</button>
+              {data.updatedAt && <span className="form-microcopy">آخر تعديل: {formatArabicDate(data.updatedAt, true)}</span>}</div>
+          ) : <p className="form-microcopy">العرض فقط؛ التعديل متاح لمدير النظام.</p>}
+          {message && <Notice title="تم" tone="success">{message}</Notice>}
+          {saveError && <Notice title="تعذر الحفظ" tone="danger">{saveError}</Notice>}
+        </>
+      ) : null}
+    </Panel>
+  );
 }

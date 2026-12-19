@@ -4,8 +4,9 @@ import { CheckCircle2, Flame, Hourglass, MessageSquarePlus, PhoneCall, PhoneOff,
 import { EmptyState, LoadingState, Notice, PageHeading, Panel } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import { ApiError, apiFetch, formatNumber } from '../lib/api';
+import { KpiPanel, type KpiData } from '../components/KpiPanel';
 
-interface AchDay { date: string; calls: number; answered: number; closed: number; updates: number; notes: number; waiting: number; tickets: number; points: number }
+interface AchDay { date: string; calls: number; answered: number; closed: number; updates: number; notes: number; waiting: number; tickets: number; points: number; penalty?: number }
 interface AchTotals { calls: number; answered: number; closed: number; notes: number; tickets: number; points: number }
 interface AchResponse {
   today: AchDay;
@@ -17,6 +18,7 @@ interface AchResponse {
   month: AchTotals;
   period: { days: number; points: number };
   recent: Array<{ kind: string; label: string; ticket: string | null; at: string }>;
+  kpis?: KpiData;
 }
 
 const WEEKDAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
@@ -38,7 +40,7 @@ function heatLevel(points: number): number {
   return 4;
 }
 
-interface AgentRow { userId: string; fullName: string; today: AchDay; level: string; streak: number; weekPoints: number; monthPoints: number }
+interface AgentRow { userId: string; fullName: string; today: AchDay; level: string; streak: number; weekPoints: number; monthPoints: number; kpiScore: number | null; kpiWeek: number | null }
 const MANAGER_ROLES = new Set(['system_admin', 'company_manager', 'quality_manager']);
 
 const recentIcon: Record<string, typeof PhoneCall> = {
@@ -116,7 +118,7 @@ export function AchievementsPage() {
                 <span className="ach-agent-avatar" data-heat={heatLevel(agent.today.points)}>{(agent.fullName.trim().slice(0, 1) || 'ن')}</span>
                 <span className="ach-agent-copy">
                   <strong>{agent.fullName}</strong>
-                  <small>{formatNumber(agent.today.points)} نقطة اليوم · {agent.level}</small>
+                  <small>{formatNumber(agent.today.points)} نقطة اليوم · {agent.level}{agent.kpiScore !== null ? ` · جودة ${formatNumber(agent.kpiScore)}` : ''}</small>
                 </span>
                 <span className="ach-agent-meta">{formatNumber(agent.today.calls)} اتصال · {formatNumber(agent.today.closed)} إغلاق</span>
               </button>
@@ -158,6 +160,8 @@ export function AchievementsPage() {
             <div className="perf-card"><strong><MessageSquarePlus size={13} /> ملاحظات</strong><span>{formatNumber(today.notes)}</span></div>
             <div className="perf-card perf-card-highlight"><strong><Trophy size={13} /> تذاكر اشتغلت عليها</strong><span>{formatNumber(today.tickets)}</span></div>
           </div>
+
+          {data.kpis && <KpiPanel kpis={data.kpis} />}
 
           <Panel title="سجل آخر 35 يوم" subtitle="كل خانة يوم؛ لونها يعكس نشاطك، واضغط عليها تشوف تفاصيله. السجل شخصي فقط.">
             <div className="ach-heatmap" dir="rtl">
@@ -214,9 +218,12 @@ export function AchievementsPage() {
               <li><span>2</span> لكل محاولة اتصال</li>
               <li><span>+5</span> إذا تم الرد</li>
               <li><span>5</span> لكل تحديث بيانات تذكرة</li>
-              <li><span>15</span> لإغلاق تذكرة</li>
+              <li><span>20</span> لإغلاق تذكرة قبل المهلة وإغلاق سليم</li>
+              <li><span>10</span> لإغلاق تذكرة بدون ذلك</li>
               <li><span>2</span> لكل ملاحظة أو نقل لانتظار التاجر</li>
               <li><span>1</span> لكل تذكرة مختلفة تشتغل عليها</li>
+              <li><span>−3</span> لكل تذكرة مسندة ليك متأخرة اليوم</li>
+              <li><span>−2</span> لكل تذكرة عالقة عند التاجر أكثر من يومين بدون متابعة</li>
             </ul>
             <div className="ach-levels">
               {data.levels.map((level, index) => <span key={level.name} data-level={index}>{level.name}<small>{level.points ? `${formatNumber(level.points)}+` : 'أي نشاط'}</small></span>)}

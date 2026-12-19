@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowRight, Check, Clock3, FileText, History, LoaderCircle, MessageSquarePlus, Phone, ShieldAlert, Trash2, UserRound, Star } from 'lucide-react';
+import { ArrowRight, Check, Clock3, PlayCircle, FileText, History, LoaderCircle, MessageSquarePlus, Phone, ShieldAlert, Trash2, UserRound, Star } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import { ApiError, apiFetch, formatArabicDate } from '../lib/api';
@@ -13,6 +13,8 @@ import { PrioritySelect } from '../components/PrioritySelect';
 import { MessageTemplates } from '../components/MessageTemplates';
 import { MerchantWaitControl, type MerchantWait } from '../components/MerchantWait';
 import { GENERAL_CELL_COLUMNS, SHEET_COLUMN_LABELS, type GeneralCellColumn } from '../domain/sheet-permissions';
+
+interface WorkStart { startedAt: string; source: string; name: string; mine: boolean }
 
 interface ReviewDetailResponse {
   review: Review;
@@ -31,6 +33,7 @@ interface ReviewDetailResponse {
   suggestedPriority?: string | null;
   duplicateTicket: boolean;
   merchantWait?: MerchantWait | null;
+  workStart?: WorkStart | null;
 }
 interface ScriptResponse {
   title: string;
@@ -326,6 +329,20 @@ export function ReviewDetailPage() {
     }
   }
 
+  async function startWork() {
+    if (!detail || busy) return;
+    setBusy(true); setSuccess(''); setError(null);
+    try {
+      const result = await apiFetch<{ workStart: WorkStart }>(`/api/reviews/${encodeURIComponent(ticketNumber)}/start-work`, session?.access_token, { method: 'POST', body: '{}' });
+      setDetail((current) => current ? { ...current, workStart: result.workStart } : current);
+      setSuccess(result.workStart.mine
+        ? 'تم تسجيل بدء العمل على التذكرة. وقت الاستلام يُحسب من هذه اللحظة.'
+        : `التذكرة بدأ العمل عليها من ${result.workStart.name}.`);
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason : new ApiError('تعذر تسجيل بدء العمل.', 0));
+    } finally { setBusy(false); }
+  }
+
   async function reloadDetail() {
     const fresh = normalizeDetail(await apiFetch<ReviewDetailResponse>(`/api/reviews/${encodeURIComponent(ticketNumber)}`, session?.access_token));
     setDetail(fresh);
@@ -411,6 +428,15 @@ export function ReviewDetailPage() {
           <PrioritySelect value={detail.priority} suggested={detail.suggestedPriority} disabled={busy || profile?.role === 'viewer'} onChange={(value) => void savePriority(value)} />
           {['system_admin', 'company_manager', 'quality_manager', 'review_agent'].includes(profile?.role || '') && <QuickCall ticketNumber={review.ticketNumber} />}
           {canCalls && <MerchantWaitControl ticketNumber={review.ticketNumber} token={session?.access_token} value={detail.merchantWait || null} onChange={(next, message) => { setDetail((current) => current ? { ...current, merchantWait: next } : current); setSuccess(message); }} />}
+          {detail.workStart ? (
+            <span className="work-start-chip" title={formatArabicDate(detail.workStart.startedAt, true)}>
+              <Clock3 size={13} /> {detail.workStart.mine ? 'بديت العمل' : `استلمتها ${detail.workStart.name}`} · {formatArabicDate(detail.workStart.startedAt, true)}
+            </span>
+          ) : (!detail.duplicateTicket && review.followupStatus !== 'مغلق' && !['viewer', 'company_manager'].includes(profile?.role || '') && (
+            <button type="button" className="button button-small button-primary work-start-button" disabled={busy} onClick={() => void startWork()} title="سجّل وقت استلامك للتذكرة — يدخل في حساب مؤشرات الجودة">
+              {busy ? <LoaderCircle className="spin" size={13} /> : <PlayCircle size={13} />} بدأت العمل على التذكرة
+            </button>
+          ))}
           <CopyTicketButton ticketNumber={review.ticketNumber} />
           <StatusBadge value={review.operationalStatus || review.followupStatus || 'جديد'} />
         </div>}

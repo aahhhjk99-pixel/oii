@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { calculateDashboardMetrics } from '../src/domain/analytics';
 import { authorizeAction, reviewActionContext } from '../src/domain/access-control';
 import { closeFollowup } from '../src/domain/followup';
+import { closureOnTime, closureQuality, computeAgentKpis, DEFAULT_KPI_TARGETS, normalizeTargets, type KpiResult } from './kpis';
 import { resolveUniqueTicket } from '../src/domain/tickets';
 import { SHEET_LISTS } from '../src/data/sheetLists';
 import { buildCellUpdates, FOLLOWUP_COLUMNS, type FollowupField } from '../src/domain/sheet-writes';
@@ -684,7 +685,15 @@ apiRouter.get('/reviews/:ticketNumber', requirePerm('page_review_detail', 'page_
     const auth = authOf(req);
     const access = await writableColumnsForUser(auth.userId, auth.profile.role, formulaColumns);
     applyMerchantWaitStatus([review], await loadMerchantWaitSet());
+    const { data: workStartRow } = await getAdminClient().from('ticket_work_starts')
+      .select('started_by,started_at,source').eq('ticket_number', review.ticketNumber).maybeSingle();
+    const workStartNames = workStartRow ? await userNames([workStartRow.started_by]) : new Map<string, string>();
+    const workStart = workStartRow ? {
+      startedAt: workStartRow.started_at as string, source: workStartRow.source as string,
+      name: workStartNames.get(workStartRow.started_by) || 'موظف', mine: workStartRow.started_by === auth.userId,
+    } : null;
     return res.json({
+      workStart,
       review,
       expectedValues: formValuesFromDisplay(displayValues),
       cellValues,
@@ -1007,6 +1016,7 @@ apiRouter.post('/reviews/:ticketNumber/updates', requirePerm('act_update_review'
       actorUserId: auth.userId, eventType: 'write_succeeded', subjectType: 'review', ticketNumber,
       changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'success',
     });
+    await autoRecordWorkStart(ticketNumber, auth.userId, now);
     const { error: completeError } = await admin.from('pending_sheet_writes').update({
       status: 'succeeded', last_error_code: null, updated_at: new Date().toISOString(),
     }).eq('request_id', requestId);
@@ -1529,6 +1539,7 @@ apiRouter.post('/reviews/:ticketNumber/calls', requirePerm('act_log_calls'), asy
       if (insertError?.code === '23505') return sendError(res, 409, 'calls_conflict', 'سجّل زميل محاولة في نفس اللحظة؛ أعد التحميل ثم سجّل من جديد.');
       return sendError(res, 503, 'call_insert_failed', 'تعذر حفظ المحاولة.');
     }
+    await autoRecordWorkStart(ticketNumber, auth.userId, now);
     // Any outcome other than "no answer" means the merchant responded: leave the waiting state.
     if (input.outcome !== 'no_answer') {
       void admin.from('ticket_merchant_wait').delete().eq('ticket_number', ticketNumber).then(() => undefined, () => undefined);
@@ -1746,7 +1757,7 @@ const ACH_OUTCOME_LABEL: Record<string, string> = {
   answered: 'تم الرد', no_answer: 'لم يرد', invalid_number: 'رقم غير صحيح', callback_requested: 'طلب الاتصال لاحقاً',
 };
 
-interface AchDay { date: string; calls: number; answered: number; closed: number; updates: number; notes: number; waiting: number; tickets: number; points: number }
+interface AchDay { date: string; calls: number; answered: number; closed: number; updates: number; notes: number; waiting: number; tickets: number; points: number; penalty?: number }
 function emptyAchDay(date: string): AchDay {
   return { date, calls: 0, answered: 0, closed: 0, updates: 0, notes: 0, waiting: 0, tickets: 0, points: 0 };
 }
@@ -1756,6 +1767,9 @@ const ACH_MANAGER_ROLES = new Set(['system_admin', 'company_manager', 'quality_m
 async function computeAchievements(userId: string): Promise<Record<string, unknown> | null> {
   try {
     const admin = getAdminClient();
+    const dataset = await readReviewsFromAppsScript();
+    const byTicket = new Map(dataset.allRecords.map((review) => [review.ticketNumber, review]));
+    const kpis: KpiResult = await computeAgentKpis(admin, userId, { records: dataset.allRecords, days: ACH_DAYS });
     const todayKey = achDayKey(Date.now());
     const sinceMs = Date.parse(`${todayKey}T00:00:00Z`) + ACH_OFFSET_MS - (ACH_DAYS - 1) * ACH_DAY_MS;
     const since = new Date(sinceMs).toISOString();
@@ -1799,8 +1813,16 @@ async function computeAchievements(userId: string): Promise<Record<string, unkno
       const day = touch(Date.parse(row.created_at), row.ticket_number);
       if (!day) continue;
       day.updates += 1;
-      const closed = (row.new_values as Record<string, string | null> | null)?.followupStatus === 'مغلق';
-      if (closed) day.closed += 1;
+      const written = row.new_values as Record<string, string | null> | null;
+      const closed = written?.followupStatus === 'مغلق';
+      if (closed) {
+        day.closed += 1;
+        // Closing quality decides the points: 20 when on time and properly closed, 10 otherwise.
+        const review = row.ticket_number ? byTicket.get(row.ticket_number) : undefined;
+        const onTime = closureOnTime(review, Date.parse(row.created_at)) !== false;
+        const quality = closureQuality(review, written);
+        day.points += onTime && quality ? 20 : 10;
+      }
       recent.push({ kind: closed ? 'closed' : 'update', label: closed ? 'أغلقت التذكرة' : 'حدّثت بيانات المتابعة', ticket: row.ticket_number, at: row.created_at });
     }
     for (const row of notesResult.data || []) {
@@ -1819,9 +1841,21 @@ async function computeAchievements(userId: string): Promise<Record<string, unkno
     const list = [...days.values()];
     for (const day of list) {
       day.tickets = ticketsByDay.get(day.date)?.size || 0;
-      // Points: an answered call is worth more than a failed one; closing a ticket is the biggest win.
-      day.points = day.calls * 2 + day.answered * 5 + day.updates * 5 + day.closed * 15 + day.notes * 2 + day.waiting * 2 + day.tickets;
+      // Points: an answered call is worth more than a failed one; closures were scored above by quality.
+      day.points += day.calls * 2 + day.answered * 5 + day.updates * 5 + day.notes * 2 + day.waiting * 2 + day.tickets;
     }
+
+    // Today's penalties: tickets assigned to her that are overdue, and tickets parked >2 days without follow-up.
+    const todayDate = days.get(todayKey) || emptyAchDay(todayKey);
+    const openTicketNumbers = new Set(dataset.records.filter((review) => review.followupStatus !== 'مغلق').map((review) => review.ticketNumber));
+    let overdueOwned = 0;
+    if (openTicketNumbers.size) {
+      const assigned = await admin.from('review_assignments').select('ticket_number').eq('assigned_to', userId).limit(5000);
+      overdueOwned = (assigned.data || []).filter((row) => openTicketNumbers.has(row.ticket_number)
+        && byTicket.get(row.ticket_number)?.slaState === 'overdue').length;
+    }
+    todayDate.penalty = overdueOwned * 3 + kpis.stuck.length * 2;
+    todayDate.points = Math.max(0, todayDate.points - todayDate.penalty);
 
     const today = days.get(todayKey) || emptyAchDay(todayKey);
     const levelIndex = Math.max(0, ACH_LEVELS.reduce((idx, level, i) => (today.points >= level.points ? i : idx), 0));
@@ -1856,6 +1890,7 @@ async function computeAchievements(userId: string): Promise<Record<string, unkno
       period: { days: ACH_DAYS, points: totalDays },
       recent: recent.filter((event) => Date.parse(event.at) >= Date.parse(since) && achDayKey(Date.parse(event.at)) === todayKey)
         .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 20),
+      kpis: { ...kpis, penalties: { overdueOwned, stuck: kpis.stuck.length } },
     };
   } catch {
     return null;
@@ -1880,6 +1915,76 @@ function achievementsUnavailable(res: Parameters<typeof sendError>[0]) {
   return sendError(res, 503, 'achievements_unavailable', 'تعذر تحميل الإنجازات حالياً.');
 }
 
+/** Records who picked up a ticket and when (auto after the first call/write, or via the explicit button). */
+async function recordWorkStart(ticketNumber: string, userId: string, at: string, source: 'manual' | 'auto'): Promise<{ startedBy: string; startedAt: string; name: string; mine: boolean } | null> {
+  const admin = getAdminClient();
+  await ensureReviewReceipt(ticketNumber, at);
+  const { data: existing, error } = await admin.from('ticket_work_starts')
+    .select('started_by,started_at').eq('ticket_number', ticketNumber).maybeSingle();
+  if (error) return null;
+  let row = existing;
+  if (!row) {
+    const { error: insertError } = await admin.from('ticket_work_starts').insert({ ticket_number: ticketNumber, started_by: userId, started_at: at, source });
+    if (insertError) return null;
+    const { data: created } = await admin.from('ticket_work_starts').select('started_by,started_at').eq('ticket_number', ticketNumber).maybeSingle();
+    row = created;
+  }
+  if (!row) return null;
+  const names = await userNames([row.started_by]);
+  return { startedBy: row.started_by, startedAt: row.started_at, name: names.get(row.started_by) || 'موظف', mine: row.started_by === userId };
+}
+
+async function autoRecordWorkStart(ticketNumber: string, userId: string, at: string) {
+  try { await recordWorkStart(ticketNumber, userId, at, 'auto'); } catch { /* never blocks the main action */ }
+}
+
+apiRouter.post('/reviews/:ticketNumber/start-work', requirePerm('page_reviews', 'page_calls'), async (req, res) => {
+  const auth = authOf(req);
+  if (auth.profile.role === 'viewer') return sendError(res, 403, 'forbidden', 'حساب المشاهد لا يبدأ العمل على التذاكر.');
+  const ticketNumber = String(req.params.ticketNumber || '').trim();
+  if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+  try {
+    const dataset = await readReviewsFromAppsScript();
+    const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
+    if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
+    const review = dataset.records.find((item) => item.ticketNumber === resolution.record.ticketNumber);
+    if (review?.followupStatus === 'مغلق') return sendError(res, 409, 'followup_closed', 'التذكرة مغلقة في الشيت.');
+    const workStart = await recordWorkStart(ticketNumber, auth.userId, new Date().toISOString(), 'manual');
+    if (!workStart) return sendError(res, 503, 'work_start_failed', 'تعذر حفظ بداية العمل على التذكرة.');
+    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'review', ticketNumber, outcome: 'info', changedColumns: ['work_start'], newValues: { work_start: workStart.startedAt } });
+    return res.json({ ok: true, workStart });
+  } catch (error) {
+    if (error instanceof ServiceConfigurationError) return sendError(res, 503, 'service_not_configured', 'قاعدة التشغيل غير جاهزة.');
+    return sendError(res, 503, 'work_start_failed', 'تعذر حفظ بداية العمل على التذكرة.');
+  }
+});
+
+apiRouter.get('/kpi/settings', requirePerm('page_performance', 'page_achievements'), async (_req, res) => {
+  try {
+    const { data } = await getAdminClient().from('kpi_settings').select('targets,updated_at').eq('id', 1).maybeSingle();
+    return res.json({ targets: normalizeTargets(data?.targets), defaults: DEFAULT_KPI_TARGETS, updatedAt: data?.updated_at || null });
+  } catch {
+    return sendError(res, 503, 'kpi_settings_unavailable', 'تعذر قراءة أهداف المؤشرات.');
+  }
+});
+
+apiRouter.put('/kpi/settings', requirePerm('page_settings'), async (req, res) => {
+  const auth = authOf(req);
+  if (auth.profile.role !== 'system_admin') return sendError(res, 403, 'forbidden', 'أهداف المؤشرات يعدلها مدير النظام فقط.');
+  const parsed = z.object({ targets: z.record(z.string(), z.number().finite().min(0).max(100)) }).strict().safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_kpi_targets', 'أهداف غير صالحة.');
+  try {
+    const targets = normalizeTargets(parsed.data.targets);
+    const { error } = await getAdminClient().from('kpi_settings')
+      .upsert({ id: 1, targets, updated_by: auth.userId, updated_at: new Date().toISOString() }, { onConflict: 'id' });
+    if (error) return sendError(res, 503, 'kpi_settings_unavailable', 'تعذر حفظ أهداف المؤشرات.');
+    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'system', outcome: 'info', changedColumns: ['kpi_targets'], newValues: { ...targets } });
+    return res.json({ ok: true, targets });
+  } catch {
+    return sendError(res, 503, 'kpi_settings_unavailable', 'تعذر حفظ أهداف المؤشرات.');
+  }
+});
+
 apiRouter.get('/my-achievements', async (req, res) => {
   const auth = authOf(req);
   const data = await computeAchievements(auth.userId);
@@ -1893,7 +1998,11 @@ apiRouter.get('/achievements/agents', async (req, res) => {
   const agents = await listReviewAgents();
   const items = await Promise.all(agents.map(async (agent) => {
     const data = await computeAchievements(agent.userId) as any;
-    return data ? { ...agent, today: data.today, level: data.level.name, streak: data.streak, weekPoints: data.week.points, monthPoints: data.month.points } : null;
+    return data ? {
+      ...agent, today: data.today, level: data.level.name, streak: data.streak,
+      weekPoints: (data.week as { points: number }).points, monthPoints: (data.month as { points: number }).points,
+      kpiScore: (data.kpis as KpiResult).score.today, kpiWeek: (data.kpis as KpiResult).score.week,
+    } : null;
   }));
   if (items.some((item) => item === null)) return achievementsUnavailable(res);
   const list = items.filter((item) => item !== null).sort((a: any, b: any) => b.today.points - a.today.points || a.fullName.localeCompare(b.fullName));
