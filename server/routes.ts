@@ -655,9 +655,11 @@ apiRouter.get('/reviews', requirePerm('page_reviews'), async (req, res) => {
         .join(' ').toLocaleLowerCase();
       return searchable.includes(query);
     });
+    // Newest first: the sheet arrives oldest→newest, so reverse before paging.
+    const ordered = [...filtered].reverse();
     const start = (page - 1) * pageSize;
     return res.json({
-      items: filtered.slice(start, start + pageSize),
+      items: ordered.slice(start, start + pageSize),
       total: filtered.length,
       page,
       pageSize,
