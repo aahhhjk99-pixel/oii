@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { getLang, setLang } from '../lib/i18n';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -10,6 +10,7 @@ import type { SystemRole } from '../domain/types';
 import { apiFetch } from '../lib/api';
 import { CallbackAlerts } from './CallbackAlerts';
 import { LoadingState } from './ui';
+import { useLastPageRestore } from '../lib/persist';
 
 
 function useUnreadAlerts(token?: string, role?: SystemRole) {
@@ -89,6 +90,9 @@ export function AppShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
+  // Reopen the page (or ticket / filtered list) the user was on when the browser was closed.
+  const restorePath = useCallback((path: string) => navigate(path, { replace: true }), [navigate]);
+  useLastPageRestore(`${location.pathname}${location.search}`, restorePath, Boolean(profile));
   const title = useMemo(
     () => pageTitles.find(([path]) => path !== '/' ? location.pathname.startsWith(path) : location.pathname === '/')?.[1] || 'النورس',
     [location.pathname],
@@ -100,6 +104,7 @@ export function AppShell() {
 
   async function handleSignOut() {
     await signOut();
+    try { localStorage.removeItem('nawras:keep:anon:lastPath'); } catch { /* ignore */ }
     navigate('/login', { replace: true });
   }
 

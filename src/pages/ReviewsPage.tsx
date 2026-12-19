@@ -6,6 +6,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { ApiError, apiFetch, formatArabicDate, formatNumber } from '../lib/api';
 import { SHEET_LISTS } from '../data/sheetLists';
 import type { Review } from '../types';
+import { readKept, writeKept } from '../lib/persist';
 
 interface ReviewsResponse {
   items: Review[];
@@ -33,6 +34,7 @@ interface SavedFilter { name: string; params: string; }
 function loadSaved(): SavedFilter[] { try { const raw = JSON.parse(localStorage.getItem(SAVED_FILTERS_KEY) || '[]'); return Array.isArray(raw) ? raw.filter((item) => item && typeof item.name === 'string' && typeof item.params === 'string').slice(0, 30) : []; } catch { return []; } }
 
 const pageSize = 25;
+const FILTERS_MEMORY = 'reviews:params';
 
 export function ReviewsPage() {
   const { session } = useAuth();
@@ -52,6 +54,28 @@ export function ReviewsPage() {
   const [result, setResult] = useState<ReviewsResponse | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // Remember the last filters: reopen the same filtered list after closing the browser.
+  const restoredRef = useRef(false);
+  useEffect(() => {
+    const current = searchParams.toString();
+    if (!restoredRef.current) {
+      restoredRef.current = true;
+      if (current === '') {
+        const saved = readKept(FILTERS_MEMORY);
+        if (saved) {
+          const params = new URLSearchParams(saved);
+          setQuery(params.get('q') || ''); setStatus(params.get('status') || ''); setPriority(params.get('priority') || '');
+          setDateFrom(params.get('from') || ''); setDateTo(params.get('to') || '');
+          setListValues(Object.fromEntries(LIST_FILTERS.map((item) => [item.key, params.get(item.key) || ''])));
+          setPage(Number(params.get('page') || '1'));
+          setSearchParams(params, { replace: true });
+          return;
+        }
+      }
+    }
+    writeKept(FILTERS_MEMORY, current);
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => { setQuery(submittedQuery); }, [submittedQuery]);
   useEffect(() => { setStatus(searchParams.get('status') || ''); setPage(1); }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -115,6 +139,8 @@ export function ReviewsPage() {
   }
 
   function clearFilters() {
+    writeKept(FILTERS_MEMORY, null);
+    restoredRef.current = true;
     setQuery('');
     setStatus(''); setPriority(''); setDateFrom(''); setDateTo('');
     setListValues({});
