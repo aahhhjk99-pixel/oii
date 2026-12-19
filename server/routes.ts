@@ -618,6 +618,13 @@ apiRouter.get('/reviews', requirePerm('page_reviews'), async (req, res) => {
     const priorityFilter = listFilter('priority');
     const dateFrom = listFilter('from');
     const dateTo = listFilter('to');
+    const manualWait = new Set<string>();
+    if (selectedStatus === 'بانتظار رد التاجر') {
+      try {
+        const { data } = await getAdminClient().from('ticket_merchant_wait').select('ticket_number').limit(20000);
+        for (const row of data || []) manualWait.add(String(row.ticket_number));
+      } catch { /* filter unavailable: fall back to derived status */ }
+    }
     let priorityByTicket = new Map<string, string>();
     if (priorityFilter) {
       try {
@@ -638,6 +645,7 @@ apiRouter.get('/reviews', requirePerm('page_reviews'), async (req, res) => {
         if (dateTo && day > dateTo) return false;
       }
       if (selectedStatus === 'متأخر' && review.slaState !== 'overdue') return false;
+      if (selectedStatus === 'بانتظار رد التاجر' && manualWait.has(review.ticketNumber)) return true;
       if (selectedStatus && selectedStatus !== 'متأخر'
         && review.followupStatus !== selectedStatus && review.operationalStatus !== selectedStatus) return false;
       if (activeFilters.some(([value, pick]) => (pick(review) ?? '') !== value)) return false;

@@ -32,6 +32,14 @@ function useUnreadAlerts(token?: string, role?: SystemRole) {
   return count;
 }
 
+const REVIEW_STATUSES = [
+  { value: 'جديد', label: 'جديدة' },
+  { value: 'قيد المتابعة', label: 'قيد المتابعة' },
+  { value: 'بانتظار رد التاجر', label: 'بانتظار رد التاجر' },
+  { value: 'متأخر', label: 'متأخرة' },
+  { value: 'مغلق', label: 'المغلقة' },
+];
+
 const routeChunkLoaders: Record<string, () => Promise<unknown>> = {
   '/': () => import('../pages/DashboardPage'),
   '/reviews': () => import('../pages/ReviewsPage'),
@@ -117,6 +125,14 @@ export function AppShell() {
             >
               <Icon size={19} strokeWidth={1.8} />
               <span>{label}</span>
+              {to === '/reviews' && can('page_reviews') && (
+                <span className="nav-sub" role="list">
+                  {REVIEW_STATUSES.map((status) => {
+                    const active = location.pathname === '/reviews' && new URLSearchParams(location.search).get('status') === status.value;
+                    return <Link key={status.value} to={`/reviews?status=${encodeURIComponent(status.value)}`} className={`nav-sub-item ${active ? 'nav-sub-active' : ''}`} onClick={() => setMobileMenuOpen(false)} role="listitem">{status.label}</Link>;
+                  })}
+                </span>
+              )}
               {label === 'الإشعارات' && unread > 0 && <span className="nav-dot nav-dot-count" aria-label={`${unread} إشعار غير مقروء`}>{unreadLabel}</span>}
             </NavLink>
           ))}

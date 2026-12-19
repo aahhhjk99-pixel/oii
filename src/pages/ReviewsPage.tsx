@@ -54,6 +54,7 @@ export function ReviewsPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => { setQuery(submittedQuery); }, [submittedQuery]);
+  useEffect(() => { setStatus(searchParams.get('status') || ''); setPage(1); }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [revision, setRevision] = useState(0);
   const silentRef = useRef(false);
