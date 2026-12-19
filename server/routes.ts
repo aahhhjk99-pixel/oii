@@ -1751,21 +1751,22 @@ function emptyAchDay(date: string): AchDay {
   return { date, calls: 0, answered: 0, closed: 0, updates: 0, notes: 0, waiting: 0, tickets: 0, points: 0 };
 }
 
-apiRouter.get('/my-achievements', async (req, res) => {
-  const auth = authOf(req);
+const ACH_MANAGER_ROLES = new Set(['system_admin', 'company_manager', 'quality_manager']);
+
+async function computeAchievements(userId: string): Promise<Record<string, unknown> | null> {
   try {
     const admin = getAdminClient();
     const todayKey = achDayKey(Date.now());
     const sinceMs = Date.parse(`${todayKey}T00:00:00Z`) + ACH_OFFSET_MS - (ACH_DAYS - 1) * ACH_DAY_MS;
     const since = new Date(sinceMs).toISOString();
     const [callsResult, writesResult, notesResult, waitResult] = await Promise.all([
-      admin.from('call_attempts').select('ticket_number,outcome,attempted_at').eq('performed_by', auth.userId).gte('attempted_at', since).limit(5000),
-      admin.from('audit_events').select('ticket_number,new_values,created_at').eq('actor_user_id', auth.userId).eq('event_type', 'write_succeeded').eq('outcome', 'success').gte('created_at', since).limit(5000),
-      admin.from('ticket_notes').select('ticket_number,created_at').eq('created_by', auth.userId).gte('created_at', since).limit(5000),
-      admin.from('ticket_merchant_wait').select('ticket_number,created_at').eq('set_by', auth.userId).gte('created_at', since).limit(5000),
+      admin.from('call_attempts').select('ticket_number,outcome,attempted_at').eq('performed_by', userId).gte('attempted_at', since).limit(5000),
+      admin.from('audit_events').select('ticket_number,new_values,created_at').eq('actor_user_id', userId).eq('event_type', 'write_succeeded').eq('outcome', 'success').gte('created_at', since).limit(5000),
+      admin.from('ticket_notes').select('ticket_number,created_at').eq('created_by', userId).gte('created_at', since).limit(5000),
+      admin.from('ticket_merchant_wait').select('ticket_number,created_at').eq('set_by', userId).gte('created_at', since).limit(5000),
     ]);
     if (callsResult.error || writesResult.error || notesResult.error || waitResult.error) {
-      return sendError(res, 503, 'achievements_unavailable', 'تعذر تحميل الإنجازات حالياً.');
+      return null;
     }
 
     const days = new Map<string, AchDay>();
@@ -1844,7 +1845,7 @@ apiRouter.get('/my-achievements', async (req, res) => {
     }), { calls: 0, answered: 0, closed: 0, notes: 0, tickets: 0, points: 0 });
     const totalDays = list.reduce((acc, day) => acc + day.points, 0);
 
-    return res.json({
+    return {
       today,
       level: { ...level, progress, next },
       levels: ACH_LEVELS,
@@ -1855,10 +1856,58 @@ apiRouter.get('/my-achievements', async (req, res) => {
       period: { days: ACH_DAYS, points: totalDays },
       recent: recent.filter((event) => Date.parse(event.at) >= Date.parse(since) && achDayKey(Date.parse(event.at)) === todayKey)
         .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 20),
-    });
+    };
   } catch {
-    return sendError(res, 503, 'achievements_unavailable', 'تعذر تحميل الإنجازات حالياً.');
+    return null;
   }
+}
+
+/** Active review agents whose work managers can review. */
+async function listReviewAgents(): Promise<Array<{ userId: string; fullName: string }>> {
+  const { data } = await getAdminClient().from('app_users')
+    .select('user_id,full_name').eq('role', 'review_agent').eq('is_active', true).is('deleted_at', null)
+    .order('full_name').limit(500);
+  return (data || []).map((row) => ({ userId: row.user_id, fullName: row.full_name || 'موظفة تقييمات' }));
+}
+
+async function isActiveReviewAgent(userId: string): Promise<boolean> {
+  const { data } = await getAdminClient().from('app_users')
+    .select('role,is_active,deleted_at').eq('user_id', userId).maybeSingle();
+  return Boolean(data && data.role === 'review_agent' && data.is_active && !data.deleted_at);
+}
+
+function achievementsUnavailable(res: Parameters<typeof sendError>[0]) {
+  return sendError(res, 503, 'achievements_unavailable', 'تعذر تحميل الإنجازات حالياً.');
+}
+
+apiRouter.get('/my-achievements', async (req, res) => {
+  const auth = authOf(req);
+  const data = await computeAchievements(auth.userId);
+  return data ? res.json(data) : achievementsUnavailable(res);
+});
+
+/** Managers don't have their own achievements: they see the review agents' day instead. */
+apiRouter.get('/achievements/agents', async (req, res) => {
+  const auth = authOf(req);
+  if (!ACH_MANAGER_ROLES.has(auth.profile.role)) return sendError(res, 403, 'forbidden', 'هذه الصفحة لمديري المنظومة فقط.');
+  const agents = await listReviewAgents();
+  const items = await Promise.all(agents.map(async (agent) => {
+    const data = await computeAchievements(agent.userId) as any;
+    return data ? { ...agent, today: data.today, level: data.level.name, streak: data.streak, weekPoints: data.week.points, monthPoints: data.month.points } : null;
+  }));
+  if (items.some((item) => item === null)) return achievementsUnavailable(res);
+  const list = items.filter((item) => item !== null).sort((a: any, b: any) => b.today.points - a.today.points || a.fullName.localeCompare(b.fullName));
+  return res.json({ items: list });
+});
+
+apiRouter.get('/achievements/user/:id', async (req, res) => {
+  const auth = authOf(req);
+  if (!ACH_MANAGER_ROLES.has(auth.profile.role)) return sendError(res, 403, 'forbidden', 'هذه الصفحة لمديري المنظومة فقط.');
+  const target = String(req.params.id || '');
+  if (!/^[0-9a-f-]{36}$/i.test(target)) return sendError(res, 400, 'invalid_user', 'الحساب غير صالح.');
+  if (!(await isActiveReviewAgent(target))) return sendError(res, 404, 'agent_not_found', 'الموظفة غير موجودة أو غير مفعّلة.');
+  const data = await computeAchievements(target);
+  return data ? res.json(data) : achievementsUnavailable(res);
 });
 
 apiRouter.get('/my-day', requirePerm('page_calls'), async (req, res) => {

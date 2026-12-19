@@ -38,12 +38,20 @@ function heatLevel(points: number): number {
   return 4;
 }
 
+interface AgentRow { userId: string; fullName: string; today: AchDay; level: string; streak: number; weekPoints: number; monthPoints: number }
+const MANAGER_ROLES = new Set(['system_admin', 'company_manager', 'quality_manager']);
+
 const recentIcon: Record<string, typeof PhoneCall> = {
   call: PhoneCall, closed: CheckCircle2, update: Star, note: MessageSquarePlus, wait: Hourglass,
 };
 
 export function AchievementsPage() {
   const { session, profile } = useAuth();
+  // Managers have no achievements of their own: they follow the review agents' day.
+  const isManager = Boolean(profile && MANAGER_ROLES.has(profile.role));
+  const [agents, setAgents] = useState<AgentRow[] | null>(null);
+  const [agentsError, setAgentsError] = useState<ApiError | null>(null);
+  const [activeAgent, setActiveAgent] = useState<string | null>(null);
   const [data, setData] = useState<AchResponse | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
@@ -51,14 +59,31 @@ export function AchievementsPage() {
   const [selected, setSelected] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!isManager) return;
     let alive = true;
+    void apiFetch<{ items: AgentRow[] }>('/api/achievements/agents', session?.access_token)
+      .then((result) => {
+        if (!alive) return;
+        setAgents(result.items);
+        setAgentsError(null);
+        setActiveAgent((current) => (current && result.items.some((item) => item.userId === current)) ? current : result.items[0]?.userId || null);
+      })
+      .catch((reason) => { if (alive) { setAgents(null); setAgentsError(reason instanceof ApiError ? reason : new ApiError('تعذر تحميل إنجازات الموظفات.', 0)); } });
+    return () => { alive = false; };
+  }, [isManager, session?.access_token, revision]);
+
+  useEffect(() => {
+    let alive = true;
+    if (!profile || (isManager && !activeAgent)) return;
     setLoading(true);
-    void apiFetch<AchResponse>('/api/my-achievements', session?.access_token)
+    setSelected(null);
+    const path = isManager ? `/api/achievements/user/${encodeURIComponent(activeAgent!)}` : '/api/my-achievements';
+    void apiFetch<AchResponse>(path, session?.access_token)
       .then((result) => { if (alive) { setData(result); setError(null); } })
       .catch((reason) => { if (alive) { setData(null); setError(reason instanceof ApiError ? reason : new ApiError('تعذر تحميل الإنجازات.', 0)); } })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [session?.access_token, revision]);
+  }, [session?.access_token, revision, isManager, activeAgent, Boolean(profile)]);
 
   useEffect(() => {
     const timer = window.setInterval(() => { if (!document.hidden) setRevision((value) => value + 1); }, 120_000);
@@ -68,16 +93,38 @@ export function AchievementsPage() {
   const today = data?.today;
   const selectedDay = data?.days.find((day) => day.date === selected) || null;
   const firstName = profile?.fullName?.trim().split(/\s+/)[0] || '';
+  const agentName = isManager ? (agents?.find((item) => item.userId === activeAgent)?.fullName || '') : firstName;
+  const agentShortName = agentName.split(/\s+/)[0] || '';
 
   return (
     <div className="page-stack">
       <PageHeading
-        eyebrow="إنجازاتي"
-        title={firstName ? `إنجازات ${firstName} اليوم` : 'إنجازاتي اليوم'}
-        description="ملخص شغلك اليوم، مبنياً على الاتصالات والتحديثات اللي سجلتها. صفحة شخصية: كل حساب يشوف إنجازاته هو بس."
+        eyebrow={isManager ? 'إنجازات الفريق' : 'إنجازاتي'}
+        title={agentShortName ? `إنجازات ${agentShortName} اليوم` : (isManager ? 'إنجازات الموظفات اليوم' : 'إنجازاتي اليوم')}
+        description={isManager
+          ? 'إنجازات موظفات التقييمات اليوم، مبنية على الاتصالات والتحديثات اللي سجلوها. اختر الموظفة من القائمة.'
+          : 'ملخص شغلك اليوم، مبنياً على الاتصالات والتحديثات اللي سجلتها. صفحة شخصية: كل حساب يشوف إنجازاته هو بس.'}
         action={<button className="button button-outline" onClick={() => setRevision((value) => value + 1)}><RefreshCw size={16} /> تحديث</button>}
       />
-      {loading && !data ? <Panel><LoadingState label="جاري حساب إنجازاتك" /></Panel> : error ? (
+      {isManager && agentsError && <Notice title="تعذر تحميل إنجازات الموظفات" tone="warning">{agentsError.message}</Notice>}
+      {isManager && !agentsError && agents && !agents.length && <Panel><EmptyState icon={<Trophy size={24} />} title="ما فيش موظفات تقييمات مفعّلات" description="أضف أو فعّل حساب موظفة تقييمات من «إدارة الحسابات»، وتظهر إنجازاتها هنا." /></Panel>}
+      {isManager && agents && agents.length > 1 && (
+        <Panel title="موظفات التقييمات" subtitle="الأعلى نقاطاً اليوم أولاً.">
+          <div className="ach-agents">
+            {agents.map((agent) => (
+              <button type="button" key={agent.userId} className={`ach-agent ${agent.userId === activeAgent ? 'ach-agent-active' : ''}`} onClick={() => setActiveAgent(agent.userId)}>
+                <span className="ach-agent-avatar" data-heat={heatLevel(agent.today.points)}>{(agent.fullName.trim().slice(0, 1) || 'ن')}</span>
+                <span className="ach-agent-copy">
+                  <strong>{agent.fullName}</strong>
+                  <small>{formatNumber(agent.today.points)} نقطة اليوم · {agent.level}</small>
+                </span>
+                <span className="ach-agent-meta">{formatNumber(agent.today.calls)} اتصال · {formatNumber(agent.today.closed)} إغلاق</span>
+              </button>
+            ))}
+          </div>
+        </Panel>
+      )}
+      {loading && !data ? <Panel><LoadingState label={isManager ? 'جاري حساب إنجازات الموظفة' : 'جاري حساب إنجازاتك'} /></Panel> : error ? (
         <Notice title="تعذر تحميل الإنجازات" tone="warning">{error.message}</Notice>
       ) : !data || !today ? null : (
         <>

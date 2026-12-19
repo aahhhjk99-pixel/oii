@@ -57,6 +57,7 @@ const routeChunkLoaders: Record<string, () => Promise<unknown>> = {
 };
 const prefetchRoute = (path: string) => { void routeChunkLoaders[path]?.().catch(() => undefined); };
 
+const MANAGER_ROLES = new Set<SystemRole>(['system_admin', 'company_manager', 'quality_manager']);
 const roleLabel: Record<SystemRole, string> = {
   system_admin: 'مدير النظام',
   company_manager: 'مدير الشركة',
@@ -120,7 +121,7 @@ export function AppShell() {
         </div>
         <div className="workspace-label">مساحة العمل</div>
         <nav className="side-nav">
-          {items.map(({ to, label, icon: Icon, ...rest }) => (
+          {items.map(({ to, label: baseLabel, icon: Icon, ...rest }) => { const label = to === '/achievements' && profile && MANAGER_ROLES.has(profile.role) ? 'إنجازات الفريق' : baseLabel; return (
             <NavLink
               key={to}
               to={to}
@@ -142,7 +143,7 @@ export function AppShell() {
               )}
               {label === 'الإشعارات' && unread > 0 && <span className="nav-dot nav-dot-count" aria-label={`${unread} إشعار غير مقروء`}>{unreadLabel}</span>}
             </NavLink>
-          ))}
+          ); })}
         </nav>
         <div className="sidebar-bottom">
           <div className={`sync-mini ${config?.sheetsReadConfigured ? 'sync-connected' : ''}`}>

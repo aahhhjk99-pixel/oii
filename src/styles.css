@@ -762,3 +762,18 @@ html, body { overflow-x: clip; max-width: 100%; }
   .ach-heatmap { grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)); gap: 5px; }
   .ach-day small { display: none; }
 }
+
+/* Achievements: manager view of agents */
+.ach-agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.ach-agent { display: flex; align-items: center; gap: 12px; text-align: start; font: inherit; cursor: pointer; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; transition: border-color .15s, background .15s, transform .12s; }
+.ach-agent:hover { transform: translateY(-1px); border-color: #d9cce6; }
+.ach-agent-active { border-color: var(--plum); background: var(--plum-soft); box-shadow: 0 0 0 3px rgba(98, 71, 127, .08); }
+.ach-agent-avatar { width: 40px; height: 40px; flex: 0 0 auto; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: #f1e6da; color: #8a5a2b; }
+.ach-agent-avatar[data-heat="2"] { background: #d6c4ea; color: var(--plum-dark); }
+.ach-agent-avatar[data-heat="3"] { background: var(--plum); color: #fff; }
+.ach-agent-avatar[data-heat="4"] { background: var(--gold); color: #fff; }
+.ach-agent-copy { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.ach-agent-copy strong { font-size: 14px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ach-agent-copy small { font-size: 11px; color: var(--muted); }
+.ach-agent-meta { font-size: 11px; color: var(--plum); white-space: nowrap; }
+@media (max-width: 520px) { .ach-agent-meta { display: none; } }
