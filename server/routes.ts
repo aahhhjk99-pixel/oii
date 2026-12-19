@@ -1730,6 +1730,137 @@ apiRouter.get('/calls/queue', requirePerm('page_calls'), async (req, res) => {
   }
 });
 
+/** Daily achievements (personal, read-only): every employee sees only their own work, computed from the existing logs. */
+const ACH_DAY_MS = 86_400_000;
+const ACH_OFFSET_MS = 2 * 3_600_000; // Libya time (UTC+2, no DST)
+const ACH_DAYS = 35;
+const achDayKey = (ms: number) => new Date(ms + ACH_OFFSET_MS).toISOString().slice(0, 10);
+const ACH_LEVELS: Array<{ name: string; points: number; tone: string }> = [
+  { name: 'بداية اليوم', points: 0, tone: 'muted' },
+  { name: 'برونزية', points: 20, tone: 'bronze' },
+  { name: 'فضية', points: 45, tone: 'silver' },
+  { name: 'ذهبية', points: 80, tone: 'gold' },
+  { name: 'ماسية', points: 130, tone: 'diamond' },
+];
+const ACH_OUTCOME_LABEL: Record<string, string> = {
+  answered: 'تم الرد', no_answer: 'لم يرد', invalid_number: 'رقم غير صحيح', callback_requested: 'طلب الاتصال لاحقاً',
+};
+
+interface AchDay { date: string; calls: number; answered: number; closed: number; updates: number; notes: number; waiting: number; tickets: number; points: number }
+function emptyAchDay(date: string): AchDay {
+  return { date, calls: 0, answered: 0, closed: 0, updates: 0, notes: 0, waiting: 0, tickets: 0, points: 0 };
+}
+
+apiRouter.get('/my-achievements', async (req, res) => {
+  const auth = authOf(req);
+  try {
+    const admin = getAdminClient();
+    const todayKey = achDayKey(Date.now());
+    const sinceMs = Date.parse(`${todayKey}T00:00:00Z`) + ACH_OFFSET_MS - (ACH_DAYS - 1) * ACH_DAY_MS;
+    const since = new Date(sinceMs).toISOString();
+    const [callsResult, writesResult, notesResult, waitResult] = await Promise.all([
+      admin.from('call_attempts').select('ticket_number,outcome,attempted_at').eq('performed_by', auth.userId).gte('attempted_at', since).limit(5000),
+      admin.from('audit_events').select('ticket_number,new_values,created_at').eq('actor_user_id', auth.userId).eq('event_type', 'write_succeeded').eq('outcome', 'success').gte('created_at', since).limit(5000),
+      admin.from('ticket_notes').select('ticket_number,created_at').eq('created_by', auth.userId).gte('created_at', since).limit(5000),
+      admin.from('ticket_merchant_wait').select('ticket_number,created_at').eq('set_by', auth.userId).gte('created_at', since).limit(5000),
+    ]);
+    if (callsResult.error || writesResult.error || notesResult.error || waitResult.error) {
+      return sendError(res, 503, 'achievements_unavailable', 'تعذر تحميل الإنجازات حالياً.');
+    }
+
+    const days = new Map<string, AchDay>();
+    for (let i = 0; i < ACH_DAYS; i += 1) {
+      const key = achDayKey(Date.parse(`${todayKey}T00:00:00Z`) + ACH_OFFSET_MS - (ACH_DAYS - 1 - i) * ACH_DAY_MS);
+      days.set(key, emptyAchDay(key));
+    }
+    const ticketsByDay = new Map<string, Set<string>>();
+    const touch = (ms: number, ticket: string | null) => {
+      const key = achDayKey(ms);
+      const day = days.get(key);
+      if (!day) return;
+      if (ticket) {
+        const set = ticketsByDay.get(key) || new Set<string>();
+        set.add(ticket);
+        ticketsByDay.set(key, set);
+      }
+      return day;
+    };
+    const recent: Array<{ kind: string; label: string; ticket: string | null; at: string }> = [];
+
+    for (const row of callsResult.data || []) {
+      const day = touch(Date.parse(row.attempted_at), row.ticket_number);
+      if (!day) continue;
+      day.calls += 1;
+      if (row.outcome === 'answered') day.answered += 1;
+      recent.push({ kind: 'call', label: `محاولة اتصال · ${ACH_OUTCOME_LABEL[row.outcome] || row.outcome}`, ticket: row.ticket_number, at: row.attempted_at });
+    }
+    for (const row of writesResult.data || []) {
+      const day = touch(Date.parse(row.created_at), row.ticket_number);
+      if (!day) continue;
+      day.updates += 1;
+      const closed = (row.new_values as Record<string, string | null> | null)?.followupStatus === 'مغلق';
+      if (closed) day.closed += 1;
+      recent.push({ kind: closed ? 'closed' : 'update', label: closed ? 'أغلقت التذكرة' : 'حدّثت بيانات المتابعة', ticket: row.ticket_number, at: row.created_at });
+    }
+    for (const row of notesResult.data || []) {
+      const day = touch(Date.parse(row.created_at), row.ticket_number);
+      if (!day) continue;
+      day.notes += 1;
+      recent.push({ kind: 'note', label: 'أضاف ملاحظة', ticket: row.ticket_number, at: row.created_at });
+    }
+    for (const row of waitResult.data || []) {
+      const day = touch(Date.parse(row.created_at), row.ticket_number);
+      if (!day) continue;
+      day.waiting += 1;
+      recent.push({ kind: 'wait', label: 'نقل التذكرة لانتظار رد التاجر', ticket: row.ticket_number, at: row.created_at });
+    }
+
+    const list = [...days.values()];
+    for (const day of list) {
+      day.tickets = ticketsByDay.get(day.date)?.size || 0;
+      // Points: an answered call is worth more than a failed one; closing a ticket is the biggest win.
+      day.points = day.calls * 2 + day.answered * 5 + day.updates * 5 + day.closed * 15 + day.notes * 2 + day.waiting * 2 + day.tickets;
+    }
+
+    const today = days.get(todayKey) || emptyAchDay(todayKey);
+    const levelIndex = Math.max(0, ACH_LEVELS.reduce((idx, level, i) => (today.points >= level.points ? i : idx), 0));
+    const level = ACH_LEVELS[levelIndex];
+    const next = ACH_LEVELS[levelIndex + 1] || null;
+    const progress = next ? Math.min(100, Math.round(((today.points - level.points) / (next.points - level.points)) * 100)) : 100;
+
+    let streak = 0;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const day = list[i];
+      const isToday = day.date === todayKey;
+      if (day.points > 0) { streak += 1; continue; }
+      if (isToday) continue; // the day just started: don't break the streak yet
+      break;
+    }
+    const weekKeys = new Set(list.slice(-7).map((day) => day.date));
+    const monthKeys = new Set(list.slice(-30).map((day) => day.date));
+    const sum = (keys: Set<string>) => list.filter((day) => keys.has(day.date)).reduce((acc, day) => ({
+      calls: acc.calls + day.calls, answered: acc.answered + day.answered, closed: acc.closed + day.closed,
+      notes: acc.notes + day.notes, tickets: acc.tickets + day.tickets, points: acc.points + day.points,
+    }), { calls: 0, answered: 0, closed: 0, notes: 0, tickets: 0, points: 0 });
+    const totalDays = list.reduce((acc, day) => acc + day.points, 0);
+
+    return res.json({
+      today,
+      level: { ...level, progress, next },
+      levels: ACH_LEVELS,
+      streak,
+      days: list,
+      week: sum(weekKeys),
+      month: sum(monthKeys),
+      period: { days: ACH_DAYS, points: totalDays },
+      recent: recent.filter((event) => Date.parse(event.at) >= Date.parse(since) && achDayKey(Date.parse(event.at)) === todayKey)
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 20),
+    });
+  } catch {
+    return sendError(res, 503, 'achievements_unavailable', 'تعذر تحميل الإنجازات حالياً.');
+  }
+});
+
 apiRouter.get('/my-day', requirePerm('page_calls'), async (req, res) => {
   try {
     const auth = authOf(req);

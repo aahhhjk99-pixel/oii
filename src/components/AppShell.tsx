@@ -3,7 +3,7 @@ import { getLang, setLang } from '../lib/i18n';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity, BarChart3, Bell, BookOpen, KeySquare, Languages, ClipboardList, FileClock, LayoutDashboard,
-  LogOut, Menu, Phone, Settings, ShieldCheck, Star, Users, X,
+  LogOut, Menu, Phone, Settings, ShieldCheck, Star, Trophy, Users, X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type { SystemRole } from '../domain/types';
@@ -49,6 +49,7 @@ const routeChunkLoaders: Record<string, () => Promise<unknown>> = {
   '/reports': () => import('../pages/OperationalPages'),
   '/calls': () => import('../pages/OperationalPages'),
   '/performance': () => import('../pages/OperationalPages'),
+  '/achievements': () => import('../pages/AchievementsPage'),
   '/audit': () => import('../pages/OperationalPages'),
   '/preferences': () => import('../pages/PreferencesPage'),
   '/users': () => import('../pages/OperationalPages'),
@@ -67,6 +68,7 @@ const roleLabel: Record<SystemRole, string> = {
 const navigation = [
   { to: '/', label: 'لوحة التحكم', icon: LayoutDashboard, perm: 'page_dashboard', end: true },
   { to: '/reviews', label: 'التقييمات', icon: Star, perm: 'page_reviews' },
+  { to: '/achievements', label: 'إنجازاتي', icon: Trophy, perm: '' },
   { to: '/alerts', label: 'الإشعارات', icon: Bell, perm: 'page_alerts' },
   { to: '/reports', label: 'التقارير', icon: BarChart3, perm: 'page_reports' },
   { to: '/calls', label: 'الاتصالات', icon: Phone, perm: 'page_calls' },
@@ -81,7 +83,7 @@ const navigation = [
 
 const pageTitles: Array<[string, string]> = [
   ['/reviews/', 'تفاصيل التقييم'], ['/reviews', 'التقييمات'], ['/calls', 'الاتصالات ومحاولات المتابعة'], ['/alerts', 'الإشعارات'],
-  ['/reports', 'التقارير'], ['/performance', 'لوحة الأداء'], ['/preferences', 'تفضيلات الإشعارات'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'],
+  ['/achievements', 'إنجازاتي'],   ['/reports', 'التقارير'], ['/performance', 'لوحة الأداء'], ['/preferences', 'تفضيلات الإشعارات'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'],
   ['/help', 'دليل الاستخدام'], ['/users', 'إدارة الحسابات'], ['/access', 'المجموعات والصلاحيات'], ['/settings', 'الإعدادات'], ['/', 'لوحة التحكم'],
 ];
 
@@ -97,7 +99,7 @@ export function AppShell() {
     () => pageTitles.find(([path]) => path !== '/' ? location.pathname.startsWith(path) : location.pathname === '/')?.[1] || 'النورس',
     [location.pathname],
   );
-  const items = navigation.filter((item) => can(item.perm));
+  const items = navigation.filter((item) => item.perm === '' || can(item.perm));
   const initial = profile?.fullName?.trim().slice(0, 1) || 'ن';
   const unread = useUnreadAlerts(session?.access_token, profile?.role);
   const unreadLabel = unread > 99 ? '99+' : String(unread);

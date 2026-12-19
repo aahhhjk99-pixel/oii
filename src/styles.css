@@ -696,3 +696,69 @@ html, body { overflow-x: clip; max-width: 100%; }
 .nav-sub-item:hover { background: rgba(255,255,255,.06); color: #fff; }
 .nav-sub-active { background: rgba(255,255,255,.1); color: #fff; font-weight: 700; }
 .nav-sub-active::before { background: #e9c98f; box-shadow: 0 0 0 3px rgba(233,201,143,.18); }
+
+/* Achievements (personal) */
+.ach-hero { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.ach-level-card { display: flex; align-items: center; gap: 16px; background: linear-gradient(135deg, var(--plum-dark), var(--plum)); color: #fff; border-radius: 16px; padding: 18px 20px; box-shadow: var(--shadow); }
+.ach-level-ring { width: 62px; height: 62px; flex: 0 0 auto; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, .12); border: 2px solid rgba(255, 255, 255, .35); color: var(--gold-soft); }
+.ach-level-ring[data-level="3"], .ach-level-ring[data-level="4"] { background: var(--gold); border-color: #f3dcae; color: #fff; }
+.ach-level-copy { display: grid; gap: 6px; min-width: 0; flex: 1; }
+.ach-level-copy small { font-size: 11px; opacity: .8; }
+.ach-level-copy strong { font-size: 22px; }
+.ach-level-copy > span { font-size: 12px; opacity: .9; }
+.ach-progress { height: 8px; border-radius: 99px; background: rgba(255, 255, 255, .18); overflow: hidden; }
+.ach-progress i { display: block; height: 100%; border-radius: inherit; background: var(--gold); transition: width .4s ease; }
+.ach-streak { display: flex; align-items: center; gap: 14px; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; box-shadow: var(--shadow); color: var(--gold); }
+.ach-streak div { display: grid; gap: 2px; color: var(--ink); min-width: 0; }
+.ach-streak strong { font-size: 26px; color: var(--plum-dark); }
+.ach-streak small { font-size: 12px; color: var(--muted); }
+.ach-streak-week { color: var(--plum); }
+.ach-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.perf-card-highlight { border-color: #ecd9b4; background: var(--gold-soft); }
+.ach-heatmap { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); gap: 6px; }
+.ach-day { display: grid; justify-items: center; gap: 2px; padding: 8px 2px; border-radius: 10px; border: 1px solid var(--line); background: #faf8fb; color: var(--ink); font: inherit; cursor: pointer; transition: transform .12s, border-color .12s; }
+.ach-day:hover { transform: translateY(-1px); border-color: #d9cce6; }
+.ach-day small { font-size: 10px; color: var(--muted); }
+.ach-day b { font-size: 14px; }
+.ach-day[data-heat="1"], .ach-legend i[data-heat="1"] { background: #ece4f4; border-color: #e2d6ee; }
+.ach-day[data-heat="2"], .ach-legend i[data-heat="2"] { background: #d6c4ea; border-color: #cbb6e3; }
+.ach-day[data-heat="3"], .ach-legend i[data-heat="3"] { background: var(--plum); border-color: var(--plum); color: #fff; }
+.ach-day[data-heat="4"], .ach-legend i[data-heat="4"] { background: var(--gold); border-color: var(--gold); color: #fff; }
+.ach-day[data-heat="3"] small, .ach-day[data-heat="4"] small { color: rgba(255, 255, 255, .85); }
+.ach-day-today { outline: 2px solid var(--plum); outline-offset: 1px; }
+.ach-day-selected { box-shadow: 0 0 0 3px var(--gold-soft); border-color: var(--gold); }
+.ach-legend { display: flex; align-items: center; gap: 5px; margin-top: 10px; font-size: 11px; color: var(--muted); }
+.ach-legend i { width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--line); background: #faf8fb; }
+.ach-day-detail { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; background: var(--plum-soft); border-radius: 12px; padding: 12px 14px; }
+.ach-day-detail strong { color: var(--plum-dark); }
+.ach-day-detail > span { color: var(--gold); font-weight: 700; }
+.ach-day-detail small { color: var(--muted); font-size: 12px; width: 100%; }
+.ach-timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.ach-timeline li { display: flex; align-items: center; gap: 12px; padding: 9px 4px; border-bottom: 1px dashed var(--line); }
+.ach-timeline li:last-child { border-bottom: 0; }
+.ach-timeline-icon { width: 30px; height: 30px; flex: 0 0 auto; border-radius: 50%; display: grid; place-items: center; background: var(--plum-soft); color: var(--plum); }
+.ach-timeline-icon[data-kind="closed"] { background: var(--green-soft); color: var(--green); }
+.ach-timeline-icon[data-kind="wait"] { background: var(--gold-soft); color: var(--gold); }
+.ach-timeline-icon[data-kind="note"] { background: #eef4f8; color: var(--blue); }
+.ach-timeline-copy { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.ach-timeline-copy strong { font-size: 13px; font-weight: 600; }
+.ach-timeline-copy small, .ach-timeline time { font-size: 11px; color: var(--muted); }
+.ach-rules { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+.ach-rules li { display: flex; align-items: center; gap: 10px; font-size: 13px; background: #faf8fb; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; }
+.ach-rules span { min-width: 34px; text-align: center; font-weight: 700; color: var(--plum); background: var(--plum-soft); border-radius: 7px; padding: 2px 6px; font-size: 12px; }
+.ach-levels { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ach-levels > span { display: grid; justify-items: center; gap: 1px; font-size: 12px; font-weight: 700; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line); background: #faf8fb; color: var(--muted); }
+.ach-levels > span[data-level="1"] { background: #f1e6da; border-color: #e6d5c2; color: #8a5a2b; }
+.ach-levels > span[data-level="2"] { background: #eef0f3; border-color: #dde1e7; color: #5b6470; }
+.ach-levels > span[data-level="3"] { background: var(--gold-soft); border-color: #ecd9b4; color: #8a6626; }
+.ach-levels > span[data-level="4"] { background: var(--plum-soft); border-color: #dccde9; color: var(--plum-dark); }
+.ach-levels small { font-size: 10px; font-weight: 500; }
+@media (max-width: 900px) {
+  .ach-hero { grid-template-columns: 1fr 1fr; }
+  .ach-level-card { grid-column: 1 / -1; }
+}
+@media (max-width: 520px) {
+  .ach-hero { grid-template-columns: 1fr; }
+  .ach-heatmap { grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)); gap: 5px; }
+  .ach-day small { display: none; }
+}
