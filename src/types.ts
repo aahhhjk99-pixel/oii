@@ -100,6 +100,7 @@ export interface CallQueueItem {
   assignment: { userId: string; name: string; updatedAt: string } | null;
   nextStep?: { step: string; detail: string; tone: 'urgent' | 'due' | 'normal' | 'done' };
   idleHours?: number | null;
+  merchantWait?: { note: string | null; since: string; name: string } | null;
 }
 
 export interface AuditEvent {

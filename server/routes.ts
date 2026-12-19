@@ -708,20 +708,22 @@ async function priorityContextFor(review: { ticketNumber: string; stars: number 
 async function callContextFor(userId: string, ticketNumber: string) {
   try {
     const admin = getAdminClient();
-    const [{ data: calls, error }, { data: assignment }] = await Promise.all([
+    const [{ data: calls, error }, { data: assignment }, { data: waitRow }] = await Promise.all([
       admin.from('call_attempts')
         .select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by')
         .eq('ticket_number', ticketNumber).order('attempt_number').limit(3),
       admin.from('review_assignments').select('assigned_to,updated_at').eq('ticket_number', ticketNumber).maybeSingle(),
+      admin.from('ticket_merchant_wait').select('note,set_by,created_at').eq('ticket_number', ticketNumber).maybeSingle(),
     ]);
-    if (error) return { calls: [], callsAvailable: false, assignment: null };
-    const names = await userNames([...(calls || []).map((row) => row.performed_by), assignment?.assigned_to]);
+    if (error) return { calls: [], callsAvailable: false, assignment: null, merchantWait: null };
+    const names = await userNames([...(calls || []).map((row) => row.performed_by), assignment?.assigned_to, waitRow?.set_by]);
     const list = (calls || []).map((row) => ({ ...row, performed_by_name: names.get(row.performed_by) || 'موظف' }));
     return {
       calls: list,
       callsAvailable: true,
       attemptsUsed: list.length,
       answered: list.some((row) => row.outcome === 'answered'),
+      merchantWait: waitRow ? { note: waitRow.note ?? null, since: waitRow.created_at, name: names.get(waitRow.set_by) || 'حساب' } : null,
       assignment: assignment ? { userId: assignment.assigned_to, name: names.get(assignment.assigned_to) || 'حساب', isMe: assignment.assigned_to === userId } : null,
     };
   } catch {
@@ -1521,6 +1523,10 @@ apiRouter.post('/reviews/:ticketNumber/calls', requirePerm('act_log_calls'), asy
       if (insertError?.code === '23505') return sendError(res, 409, 'calls_conflict', 'سجّل زميل محاولة في نفس اللحظة؛ أعد التحميل ثم سجّل من جديد.');
       return sendError(res, 503, 'call_insert_failed', 'تعذر حفظ المحاولة.');
     }
+    // Any outcome other than "no answer" means the merchant responded: leave the waiting state.
+    if (input.outcome !== 'no_answer') {
+      void admin.from('ticket_merchant_wait').delete().eq('ticket_number', ticketNumber).then(() => undefined, () => undefined);
+    }
     const connectionStatus = connectionStatusFor(input.outcome, attemptNumber);
     await addAudit({
       actorUserId: auth.userId, eventType: 'call_logged', subjectType: 'review', ticketNumber,
@@ -1580,8 +1586,9 @@ apiRouter.post('/reviews/:ticketNumber/calls', requirePerm('act_log_calls'), asy
 const CALL_OUTCOME_LABEL_AR: Record<string, string> = { answered: 'تم الرد', no_answer: 'لم يرد', invalid_number: 'رقم غير صحيح', callback_requested: 'طلب الاتصال لاحقاً' };
 
 /** "Next step" guidance for a ticket: what the agent should do right now. */
-function nextStepFor(item: { attemptsUsed: number; lastOutcome: string | null; callbackAt: string | null; answered: boolean; review: { slaState: string; contactBefore: string | null; followupStatus: string | null } }, now = Date.now()): { step: string; detail: string; tone: 'urgent' | 'due' | 'normal' | 'done' } {
+function nextStepFor(item: { attemptsUsed: number; lastOutcome: string | null; callbackAt: string | null; answered: boolean; merchantWait?: { note: string | null } | null; review: { slaState: string; contactBefore: string | null; followupStatus: string | null } }, now = Date.now()): { step: string; detail: string; tone: 'urgent' | 'due' | 'normal' | 'done' } {
   if (item.review.followupStatus === 'مغلق') return { step: 'مغلقة', detail: 'لا إجراء مطلوب', tone: 'done' };
+  if (item.merchantWait) return { step: 'بانتظار رد التاجر', detail: item.merchantWait.note || 'التاجر لم يرد بعد؛ تابعه إذا تأخر الرد', tone: 'normal' };
   if (item.callbackAt && Date.parse(item.callbackAt) <= now) return { step: 'موعد إعادة الاتصال حان', detail: `المطلوب من التاجر: ${new Date(item.callbackAt).toLocaleString('ar')}`, tone: 'urgent' };
   if (item.answered) return { step: 'متابعة بعد الرد', detail: 'وثّق الحل وتأكد من رضا التاجر ثم أغلق التذكرة', tone: 'normal' };
   if (item.lastOutcome === 'callback_requested') return { step: 'انتظار الموعد المتفق عليه', detail: item.callbackAt ? `الموعد: ${new Date(item.callbackAt).toLocaleString('ar')}` : 'لم يُسجل موعد؛ سجّل موعداً', tone: item.callbackAt ? 'normal' : 'due' };
@@ -1611,6 +1618,7 @@ async function buildCallQueueItems(): Promise<Array<Record<string, any>>> {
     const attempts: Array<{ call_attempt_id: string; ticket_number: string; attempt_number: number; outcome: string; notes: string | null; callback_at: string | null; attempted_at: string; performed_by: string }> = [];
     const assignments: Array<{ ticket_number: string; assigned_to: string; updated_at: string }> = [];
     const priorities = new Map<string, string>();
+    const merchantWait = new Map<string, { note: string | null; setBy: string; since: string }>();
     let assignmentError: unknown = null;
     const chunkResults = await Promise.all(chunks.map(async (chunk) => {
       const [{ data: attemptRows, error: attemptsError }, { data: assignmentRows, error: assignError }] = await Promise.all([
@@ -1620,16 +1628,19 @@ async function buildCallQueueItems(): Promise<Array<Record<string, any>>> {
         admin.from('review_assignments').select('ticket_number,assigned_to,updated_at').in('ticket_number', chunk).limit(1000),
       ]);
       const { data: priorityRows } = await admin.from('ticket_priorities').select('ticket_number,priority').in('ticket_number', chunk).limit(1000);
-      return { attemptRows: attemptRows || [], assignmentRows: assignmentRows || [], priorityRows: priorityRows || [], error: attemptsError || assignError };
+      const { data: waitRows } = await admin.from('ticket_merchant_wait').select('ticket_number,note,set_by,created_at').in('ticket_number', chunk).limit(1000);
+      return { attemptRows: attemptRows || [], assignmentRows: assignmentRows || [], priorityRows: priorityRows || [], waitRows: waitRows || [], error: attemptsError || assignError };
     }));
     for (const result of chunkResults) {
       for (const row of result.priorityRows) priorities.set(String(row.ticket_number), String(row.priority));
+      for (const row of result.waitRows) merchantWait.set(String(row.ticket_number), { note: row.note ?? null, setBy: row.set_by, since: row.created_at });
       if (result.error) { assignmentError = result.error; break; }
       attempts.push(...result.attemptRows);
       assignments.push(...result.assignmentRows);
     }
     if (assignmentError) throw new Error('calls_unavailable');
     const names = await userNames([
+      ...[...merchantWait.values()].map((row) => row.setBy),
       ...attempts.map((row) => row.performed_by),
       ...assignments.map((row) => row.assigned_to),
     ]);
@@ -1655,6 +1666,7 @@ async function buildCallQueueItems(): Promise<Array<Record<string, any>>> {
         callbackAt: last?.callback_at || null,
         answered: list.some((row) => row.outcome === 'answered'),
         priority: priorities.get(review.ticketNumber) || null,
+        merchantWait: (() => { const w = merchantWait.get(review.ticketNumber); return w ? { note: w.note, since: w.since, name: names.get(w.setBy) || 'حساب' } : null; })(),
         suggestedPriority: suggestPriority(review),
         assignment: assignment ? { userId: assignment.assigned_to, name: names.get(assignment.assigned_to) || 'حساب', updatedAt: assignment.updated_at } : null,
       };
@@ -1678,7 +1690,8 @@ apiRouter.get('/calls/queue', requirePerm('page_calls'), async (req, res) => {
     else if (filter === 'unassigned') items = items.filter((item) => !item.assignment);
     else if (filter === 'overdue') items = items.filter((item) => item.review.slaState === 'overdue');
     else if (filter === 'callback') items = items.filter((item) => item.callbackAt && Date.parse(item.callbackAt) <= now && !item.answered);
-    else items = items.filter((item) => !item.answered);
+    else if (filter === 'merchant_wait') items = items.filter((item) => item.merchantWait && !item.answered);
+    else items = items.filter((item) => !item.answered && !item.merchantWait);
     // Always send an explicit response: a bare `return array` never ends the request in Express 5.
     return res.json({ items: items.map((item) => ({ ...item, nextStep: nextStepFor(item as never), idleHours: idleHoursFor(item as never) })) });
   } catch (error) {
@@ -1694,12 +1707,13 @@ apiRouter.get('/my-day', requirePerm('page_calls'), async (req, res) => {
     const isMine = (item: any) => item.assignment?.userId === auth.userId;
     const dayEnd = new Date(); dayEnd.setHours(23, 59, 59, 999);
     const open = items.filter((item: any) => !item.answered && item.review.followupStatus !== 'مغلق');
-    const mine = open.filter(isMine);
+    const mine = open.filter((item: any) => isMine(item) && !item.merchantWait);
     const callbacksDue = open.filter((item: any) => item.callbackAt && Date.parse(item.callbackAt) <= dayEnd.getTime());
-    const stale = mine.filter((item: any) => (item.idleHours ?? 0) >= IDLE_HOURS);
+    const stale = mine.filter((item: any) => (item.idleHours ?? 0) >= IDLE_HOURS && !item.merchantWait);
+    const merchantWait = open.filter((item: any) => item.merchantWait && isMine(item));
     const summarize = (item: any) => ({
       ticketNumber: item.review.ticketNumber, store: item.review.store, priority: item.priority || item.suggestedPriority,
-      slaState: item.review.slaState, attemptsUsed: item.attemptsUsed, callbackAt: item.callbackAt, idleHours: item.idleHours,
+      slaState: item.review.slaState, attemptsUsed: item.attemptsUsed, callbackAt: item.callbackAt, idleHours: item.idleHours, merchantWait: item.merchantWait ? true : false,
       nextStep: item.nextStep, answered: item.answered, assignedToMe: isMine(item), assignedName: item.assignment?.name || null,
     });
     return res.json({
@@ -1707,12 +1721,14 @@ apiRouter.get('/my-day', requirePerm('page_calls'), async (req, res) => {
       mine: mine.slice(0, 30).map(summarize),
       callbacksDue: callbacksDue.slice(0, 30).map(summarize),
       stale: stale.slice(0, 30).map(summarize),
+      merchantWait: merchantWait.slice(0, 30).map(summarize),
       counts: {
         mine: mine.length,
         callbacksDue: callbacksDue.length,
         stale: stale.length,
         overdue: open.filter((item: any) => item.review.slaState === 'overdue').length,
         unassigned: open.filter((item: any) => !item.assignment).length,
+        merchantWait: merchantWait.length,
       },
     });
   } catch (error) {
@@ -1968,6 +1984,35 @@ apiRouter.post('/reviews/:ticketNumber/priority', requirePerm('act_priority'), a
     return res.json({ ok: true, priority: parsed.data.priority });
   } catch {
     return sendError(res, 503, 'priority_failed', 'تعذر حفظ الأولوية.');
+  }
+});
+
+apiRouter.post('/reviews/:ticketNumber/merchant-wait', requirePerm('page_calls'), async (req, res) => {
+  const parsed = z.object({ waiting: z.boolean(), note: z.string().trim().max(300).optional() }).strict().safeParse(req.body);
+  if (!parsed.success) return sendError(res, 400, 'invalid_merchant_wait', 'بيانات الحالة غير صالحة.');
+  const auth = authOf(req);
+  if (auth.profile.role === 'viewer') return sendError(res, 403, 'forbidden', 'حساب المشاهد لا يحدد الحالة.');
+  const ticketNumber = String(req.params.ticketNumber || '').trim();
+  if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+  try {
+    const admin = getAdminClient();
+    const dataset = await readReviewsFromAppsScript();
+    const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
+    if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
+    await ensureReviewReceipt(ticketNumber, new Date().toISOString());
+    if (parsed.data.waiting) {
+      const { error } = await admin.from('ticket_merchant_wait').upsert({
+        ticket_number: ticketNumber, note: parsed.data.note || null, set_by: auth.userId, updated_at: new Date().toISOString(),
+      }, { onConflict: 'ticket_number' });
+      if (error) return sendError(res, 503, 'merchant_wait_failed', 'تعذر حفظ حالة انتظار رد التاجر.');
+    } else {
+      const { error } = await admin.from('ticket_merchant_wait').delete().eq('ticket_number', ticketNumber);
+      if (error) return sendError(res, 503, 'merchant_wait_failed', 'تعذر إلغاء حالة الانتظار.');
+    }
+    await addAudit({ actorUserId: auth.userId, eventType: 'other', subjectType: 'review', ticketNumber, outcome: 'info' });
+    return res.json({ ok: true, waiting: parsed.data.waiting });
+  } catch {
+    return sendError(res, 503, 'merchant_wait_failed', 'تعذر حفظ حالة انتظار رد التاجر.');
   }
 });
 

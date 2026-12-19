@@ -16,6 +16,7 @@ import { exportXlsx, printPage } from '../lib/export';
 import { can } from '../lib/access';
 import { AccountEditModal } from '../components/AccountEditModal';
 import { ToggleSwitch } from '../components/ToggleSwitch';
+import { MerchantWaitControl } from '../components/MerchantWait';
 import { UserAccessModal } from '../components/UserAccessModal';
 
 const roleLabels: Record<SystemRole, string> = {
@@ -339,6 +340,7 @@ function QueueCard({ item, token, canAssign, directory, onDone }: {
   const review = item.review;
   const exhausted = item.attemptsUsed >= 3;
   const [priority, setPriority] = useState<string | null>(item.priority || null);
+  const [merchantWait, setMerchantWait] = useState<{ note: string | null; since: string; name?: string } | null>(item.merchantWait || null);
 
   async function setTicketPriority(value: string | null) {
     const previous = priority;
@@ -416,6 +418,7 @@ function QueueCard({ item, token, canAssign, directory, onDone }: {
             <span className="form-microcopy">{item.assignment ? `مسندة إلى ${item.assignment.name}` : 'غير مسندة'}</span>
           )}
         </div>
+        <MerchantWaitControl ticketNumber={review.ticketNumber} token={token} value={merchantWait} compact onChange={(next, message) => { setMerchantWait(next); onDone(message); }} />
         <div className="queue-actions-row"><QuickCall ticketNumber={review.ticketNumber} /><CopyTicketButton ticketNumber={review.ticketNumber} /></div>
         {exhausted ? (
           <span className="queue-note">استُخدمت المحاولات الثلاث — أغلِق المتابعة</span>
@@ -450,7 +453,7 @@ function QueueCard({ item, token, canAssign, directory, onDone }: {
 export function CallsPage() {
   const { session, profile } = useAuth();
   const [tab, setTab] = useState<'queue' | 'history'>('queue');
-  const [queueFilter, setQueueFilter] = useState<'all' | 'mine' | 'unassigned' | 'overdue' | 'callback'>('all');
+  const [queueFilter, setQueueFilter] = useState<'all' | 'mine' | 'unassigned' | 'overdue' | 'callback' | 'merchant_wait'>('all');
   const [historyMine, setHistoryMine] = useState(false);
   const queue = useRefreshable<{ items: CallQueueItem[] }>(`/api/calls/queue?filter=${queueFilter}`, session?.access_token);
   useEffect(() => { setQueueVisible(30); }, [queueFilter]);
@@ -482,6 +485,7 @@ export function CallsPage() {
     overdue: queueItems.filter((item) => item.review.slaState === 'overdue').length,
     mine: queueItems.filter((item) => item.assignment?.userId === profile?.userId).length,
     callback: queueItems.filter((item) => item.callbackAt && Date.parse(item.callbackAt) <= Date.now()).length,
+    merchantWait: queueItems.filter((item) => item.merchantWait && !item.answered).length,
   };
 
   return (
@@ -515,6 +519,7 @@ export function CallsPage() {
             <button className={`chip ${queueFilter === 'mine' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('mine')}>مسندة لي{counts.mine ? ` (${counts.mine})` : ''}</button>
             <button className={`chip ${queueFilter === 'unassigned' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('unassigned')}>غير مسندة</button>
             <button className={`chip ${queueFilter === 'overdue' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('overdue')}>متأخرة{counts.overdue ? ` (${counts.overdue})` : ''}</button>
+            <button className={`chip ${queueFilter === 'merchant_wait' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('merchant_wait')}>بانتظار رد التاجر{counts.merchantWait ? ` (${counts.merchantWait})` : ''}</button>
             <button className={`chip ${queueFilter === 'callback' ? 'chip-active' : ''}`} onClick={() => setQueueFilter('callback')}>مواعيد إعادة الاتصال{counts.callback ? ` (${counts.callback})` : ''}</button>
           </div>
           {!queue.loading && !queue.error && queueItems.length > queueVisible && <div className="load-more-row"><button className="button button-outline" onClick={() => setQueueVisible((value) => value + 30)}>عرض المزيد ({formatNumber(queueItems.length - queueVisible)} متبقية)</button></div>}

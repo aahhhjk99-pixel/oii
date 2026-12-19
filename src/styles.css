@@ -674,3 +674,16 @@ html, body { overflow-x: clip; max-width: 100%; }
 @media (max-width: 680px) {
   .page-content { padding-left: 12px; padding-right: 12px; }
 }
+
+/* ---- Merchant wait ("بانتظار رد التاجر") ---- */
+.merchant-wait-button { color: #8a6626; border-color: #ecd9b4; background: #fffaf1; }
+.merchant-wait-button:hover:not(:disabled) { background: var(--gold-soft); border-color: var(--gold); }
+.merchant-wait-form { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.merchant-wait-form input { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 12px; }
+.merchant-wait-form input:focus { outline: none; border-color: var(--gold); }
+.merchant-wait-on { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 8px 10px; border-radius: 10px; background: var(--gold-soft); border: 1px solid #ecd9b4; width: 100%; }
+.merchant-wait-on small { font-size: 11px; color: #8a6626; line-height: 1.6; }
+.merchant-wait-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; color: #8a6626; }
+.field-error { color: var(--red); font-size: 11.5px; }
+.day-stat-link { cursor: pointer; }
+.day-stat-link:hover { background: var(--gold-soft); }

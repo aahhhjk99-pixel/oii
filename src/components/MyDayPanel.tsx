@@ -11,11 +11,11 @@ export interface DayItem {
   ticketNumber: string; store: string; priority: string | null; slaState: string;
   attemptsUsed: number; callbackAt: string | null; idleHours: number | null;
   nextStep: { step: string; detail: string; tone: 'urgent' | 'due' | 'normal' | 'done' };
-  answered: boolean; assignedToMe: boolean; assignedName: string | null;
+  answered: boolean; assignedToMe: boolean; assignedName: string | null; merchantWait?: boolean;
 }
 interface DayResponse {
-  mine: DayItem[]; callbacksDue: DayItem[]; stale: DayItem[];
-  counts: { mine: number; callbacksDue: number; stale: number; overdue: number; unassigned: number };
+  mine: DayItem[]; callbacksDue: DayItem[]; stale: DayItem[]; merchantWait?: DayItem[];
+  counts: { mine: number; callbacksDue: number; stale: number; overdue: number; unassigned: number; merchantWait?: number };
 }
 interface StatsResponse {
   today: { total: number; answered: number; noAnswer: number; callbacks: number; tickets: number };
@@ -90,6 +90,7 @@ export function MyDayPanel() {
           <div className="day-stats">
             <span><PhoneCall size={15} /> مسندة إليّ <b>{formatNumber(c.mine)}</b></span>
             <span><Clock3 size={15} /> مواعيد إعادة اتصال <b>{formatNumber(c.callbacksDue)}</b></span>
+            <Link to="/calls" className="day-stat-link" title="تذاكر تنتظر رد التاجر"><TimerReset size={15} /> بانتظار رد التاجر <b>{formatNumber(c.merchantWait || 0)}</b></Link>
             <span><TimerReset size={15} /> بلا حركة 24س <b>{formatNumber(c.stale)}</b></span>
             <span><AlertTriangle size={15} /> متأخرة <b>{formatNumber(c.overdue)}</b></span>
             <span>غير مسندة <b>{formatNumber(c.unassigned)}</b></span>

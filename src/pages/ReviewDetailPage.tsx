@@ -11,6 +11,7 @@ import { QuickCall, CopyTicketButton } from '../components/QuickTools';
 import { useCan } from '../lib/access';
 import { PrioritySelect } from '../components/PrioritySelect';
 import { MessageTemplates } from '../components/MessageTemplates';
+import { MerchantWaitControl, type MerchantWait } from '../components/MerchantWait';
 import { GENERAL_CELL_COLUMNS, SHEET_COLUMN_LABELS, type GeneralCellColumn } from '../domain/sheet-permissions';
 
 interface ReviewDetailResponse {
@@ -29,6 +30,7 @@ interface ReviewDetailResponse {
   priority?: string | null;
   suggestedPriority?: string | null;
   duplicateTicket: boolean;
+  merchantWait?: MerchantWait | null;
 }
 interface ScriptResponse {
   title: string;
@@ -149,6 +151,7 @@ export function ReviewDetailPage() {
   const [callbackAt, setCallbackAt] = useState('');
   const [error, setError] = useState<ApiError | null>(null);
   const [success, setSuccess] = useState('');
+  const canCalls = useCan("page_calls");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const writeEnabled = Boolean(config?.sheetsWriteEnabled);
@@ -379,6 +382,7 @@ export function ReviewDetailPage() {
         action={<div className="filter-chips">
           <PrioritySelect value={detail.priority} suggested={detail.suggestedPriority} disabled={busy || profile?.role === 'viewer'} onChange={(value) => void savePriority(value)} />
           {['system_admin', 'company_manager', 'quality_manager', 'review_agent'].includes(profile?.role || '') && <QuickCall ticketNumber={review.ticketNumber} />}
+          {canCalls && <MerchantWaitControl ticketNumber={review.ticketNumber} token={session?.access_token} value={detail.merchantWait || null} onChange={(next, message) => { setDetail((current) => current ? { ...current, merchantWait: next } : current); setSuccess(message); }} />}
           <CopyTicketButton ticketNumber={review.ticketNumber} />
           <StatusBadge value={review.operationalStatus || review.followupStatus || 'جديد'} />
         </div>}
