@@ -34,7 +34,7 @@ jobs:
       - name: Build static site
         env:
           VITE_BASE: /${{ github.event.repository.name }}/
-          VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://oqveornzaibizvsxhkqb.supabase.co/functions/v1/api' }}
+          VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://oqveornzaibizvsxhkqb.supabase.co/functions/v1' }}
         run: |
           pnpm build
           cp dist/client/index.html dist/client/404.html

@@ -20,7 +20,10 @@ export class ApiError extends Error {
  */
 const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
 export function apiUrl(path: string): string {
-  return path.startsWith('/api') ? `${API_BASE}${path}` : path;
+  if (!path.startsWith('/api')) return path;
+  // Accept both ".../functions/v1" and ".../functions/v1/api" as the configured base.
+  const base = API_BASE.endsWith('/api') ? API_BASE.slice(0, -4) : API_BASE;
+  return `${base}${path}`;
 }
 
 export async function apiFetch<T>(
