@@ -1,12 +1,14 @@
 /** Telegram delivery via Bot API (free). Token comes from the server environment only. */
+import { RUNTIME_ENV } from './config';
+const envValue = (name: string): string | undefined => RUNTIME_ENV[name] ?? process.env[name];
 export function telegramConfigured(): boolean {
-  return Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim());
+  return Boolean((envValue('TELEGRAM_BOT_TOKEN') || '').trim());
 }
 
 const escapeHtml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 export async function sendTelegram(chatId: string, text: string): Promise<boolean> {
-  const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const token = (envValue('TELEGRAM_BOT_TOKEN') || '').trim();
   if (!token || !chatId) return false;
   try {
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {

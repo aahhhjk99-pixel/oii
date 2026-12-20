@@ -1,0 +1,10 @@
+{
+  "imports": {
+    "express": "npm:express@5.3.0",
+    "zod": "npm:zod@4.6.7",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.120.1"
+  },
+  "nodeModulesDir": "none",
+  "lock": false,
+  "compilerOptions": { "strict": true, "lib": ["deno.window", "dom", "dom.iterable", "esnext"] }
+}

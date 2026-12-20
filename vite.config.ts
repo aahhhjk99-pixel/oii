@@ -2,6 +2,8 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig({
+  // VITE_BASE=/<repo>/ when hosted on GitHub Pages; '/' on the Node deployment.
+  base: process.env.VITE_BASE || '/',
   plugins: [react()],
   build: {
     outDir: 'dist/client',

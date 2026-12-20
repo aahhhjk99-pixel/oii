@@ -14,6 +14,15 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Where the API lives. Empty on the Node/Manus deployment (same origin); set to the Supabase
+ * Edge Function URL (e.g. https://<ref>.supabase.co/functions/v1/api) for static hosting.
+ */
+const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
+export function apiUrl(path: string): string {
+  return path.startsWith('/api') ? `${API_BASE}${path}` : path;
+}
+
 export async function apiFetch<T>(
   path: string,
   accessToken?: string | null,
@@ -29,7 +38,7 @@ export async function apiFetch<T>(
   const timeoutMs = Number((init as RequestInit & { timeoutMs?: number }).timeoutMs) || 45_000;
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    response = await fetch(path, { ...init, headers, credentials: 'same-origin', signal: init.signal ?? controller.signal });
+    response = await fetch(apiUrl(path), { ...init, headers, credentials: API_BASE ? 'omit' : 'same-origin', signal: init.signal ?? controller.signal });
   } catch (reason) {
     if (controller.signal.aborted) throw new ApiError('الخادم تأخر في الرد؛ أعد المحاولة بعد ثوانٍ.', 408, 'timeout');
     throw new ApiError('تعذر الاتصال بالخادم حالياً.', 0, 'network_error');

@@ -9,7 +9,8 @@
     "build": "vite build && tsc --noEmit",
     "start": "tsx server/index.ts",
     "test": "node --import tsx --test tests/domain/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "sync:edge": "node scripts/sync-edge.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.120.1",
