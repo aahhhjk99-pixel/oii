@@ -273,7 +273,12 @@ async function writableColumnsForUser(
   }
 }
 
+let writeGateCache: { value: SheetsWriteGateStatus; at: number } | null = null;
+const WRITE_GATE_TTL_MS = 30_000;
+
 async function getSheetsWriteGateStatus(options: { forceRefresh?: boolean } = {}): Promise<SheetsWriteGateStatus> {
+  // Dashboards poll this on every load; cache briefly so a page view never waits on Apps Script.
+  if (!options.forceRefresh && writeGateCache && Date.now() - writeGateCache.at < WRITE_GATE_TTL_MS) return writeGateCache.value;
   let sheetsSupabaseWriteEnabled = false;
   if (appConfiguration.supabaseConfigured) {
     try {
@@ -288,17 +293,20 @@ async function getSheetsWriteGateStatus(options: { forceRefresh?: boolean } = {}
   let sheetsAppsScriptWriteEnabled: boolean | null = null;
   if (appConfiguration.sheetsReadConfigured) {
     try {
-      sheetsAppsScriptWriteEnabled = (await readReviewsFromAppsScript({ forceRefresh: options.forceRefresh })).appsScriptWriteEnabled;
+      // The write path itself force-refreshes the snapshot right before queueing, so the status can use the cached one.
+      sheetsAppsScriptWriteEnabled = (await readReviewsFromAppsScript()).appsScriptWriteEnabled;
     } catch {
       sheetsAppsScriptWriteEnabled = null;
     }
   }
 
-  return {
+  const value: SheetsWriteGateStatus = {
     sheetsSupabaseWriteEnabled,
     sheetsAppsScriptWriteEnabled,
     sheetsWriteEnabled: sheetsSupabaseWriteEnabled && sheetsAppsScriptWriteEnabled === true,
   };
+  writeGateCache = { value, at: Date.now() };
+  return value;
 }
 
 async function sheetsWriteIsEnabled(): Promise<boolean> {
@@ -476,7 +484,7 @@ function publicConfig() {
 apiRouter.get('/health', (_req, res) => res.status(200).json({ ok: true, service: 'nawras-api' }));
 apiRouter.get('/public-config', (_req, res) => res.status(200).json(publicConfig()));
 apiRouter.get('/sheets/write-status', requireAuth, requirePerm('page_reviews'), async (_req, res) => {
-  res.status(200).json(await getSheetsWriteGateStatus({ forceRefresh: true }));
+  res.status(200).json(await getSheetsWriteGateStatus());
 });
 
 apiRouter.get('/setup/status', async (_req, res) => {
@@ -869,6 +877,7 @@ apiRouter.post('/reviews/:ticketNumber/updates', requirePerm('act_update_review'
   let updates;
   try {
     updates = validateFollowupChanges(parsed.data.changes);
+    callQueueCache = null;
   } catch (error) {
     return sendError(res, 400, 'invalid_followup_update', error instanceof Error ? error.message : 'بيانات التحديث غير صالحة.');
   }
@@ -1192,6 +1201,7 @@ apiRouter.post('/reviews/:ticketNumber/cells', requirePerm('act_update_review'),
 
   try {
     const admin = getAdminClient();
+    callQueueCache = null;
     const { data: existing, error: existingError } = await admin.from('pending_sheet_writes')
       .select('request_id,ticket_number,target_columns,previous_values,desired_values,status,attempt_count,requested_by,updated_at')
       .eq('request_id', requestId).maybeSingle();
@@ -1327,6 +1337,7 @@ apiRouter.post('/reviews/:ticketNumber/calls', requirePerm('act_log_calls'), (_r
 apiRouter.get('/reports', requirePerm('page_reports'), async (_req, res) => {
   try {
     const dataset = await readReviewsFromAppsScript();
+    callQueueCache = null;
     applyMerchantWaitStatus(dataset.records, await loadMerchantWaitSet());
     const countBy = (select: (review: Review) => string | null) => {
       const counts = new Map<string, number>();
@@ -1655,6 +1666,7 @@ apiRouter.post('/reviews/:ticketNumber/calls', requirePerm('act_log_calls'), asy
   const auth = authOf(req);
   try {
     const admin = getAdminClient();
+    callQueueCache = null;
     const { data: prior, error: priorError } = await admin.from('call_attempts')
       .select('call_attempt_id,ticket_number,attempt_number,outcome,notes,callback_at,attempted_at,performed_by')
       .eq('request_id', input.requestId).maybeSingle();
@@ -1800,7 +1812,17 @@ function applyMerchantWaitStatus<T extends StatusRecord>(records: T[], wait: Set
   return records;
 }
 
+let callQueueCache: { items: Array<Record<string, any>>; at: number } | null = null;
+const CALL_QUEUE_TTL_MS = 8_000;
+/** Shared by the dashboard and the calls page; a few seconds of reuse keeps both fast without hiding fresh actions. */
 async function buildCallQueueItems(): Promise<Array<Record<string, any>>> {
+  if (callQueueCache && Date.now() - callQueueCache.at < CALL_QUEUE_TTL_MS) return callQueueCache.items;
+  const items = await buildCallQueueItemsUncached();
+  callQueueCache = { items, at: Date.now() };
+  return items;
+}
+
+async function buildCallQueueItemsUncached(): Promise<Array<Record<string, any>>> {
     const dataset = await readReviewsFromAppsScript();
     const open = dataset.records.filter((review) => review.followupStatus !== 'مغلق');
     const tickets = open.map((review) => review.ticketNumber);
@@ -2099,6 +2121,7 @@ apiRouter.post('/reviews/:ticketNumber/start-work', requirePerm('page_reviews', 
   if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
   try {
     const dataset = await readReviewsFromAppsScript();
+    callQueueCache = null;
     const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
     if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
     const review = dataset.records.find((item) => item.ticketNumber === resolution.record.ticketNumber);
@@ -2307,6 +2330,7 @@ apiRouter.post('/reviews/:ticketNumber/assign', requirePerm('act_assign'), async
   }
   try {
     const admin = getAdminClient();
+    callQueueCache = null;
     const dataset = await readReviewsFromAppsScript();
     const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
     if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
@@ -2376,6 +2400,7 @@ apiRouter.post('/reviews/:ticketNumber/notes', requirePerm('act_notes_add'), asy
   const auth = authOf(req);
   try {
     const admin = getAdminClient();
+    callQueueCache = null;
     const dataset = await readReviewsFromAppsScript();
     const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
     if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
@@ -2433,6 +2458,7 @@ apiRouter.post('/reviews/:ticketNumber/priority', requirePerm('act_priority'), a
   const auth = authOf(req);
   try {
     const admin = getAdminClient();
+    callQueueCache = null;
     const dataset = await readReviewsFromAppsScript();
     const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
     if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
@@ -2470,6 +2496,7 @@ apiRouter.post('/reviews/:ticketNumber/merchant-wait', requirePerm('page_calls')
   if (!ticketNumber || ticketNumber.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
   try {
     const admin = getAdminClient();
+    callQueueCache = null;
     const dataset = await readReviewsFromAppsScript();
     const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
     if (!resolution.safe) return sendError(res, 404, 'review_not_found', 'التقييم غير موجود أو رقم التذكرة مكرر.');
