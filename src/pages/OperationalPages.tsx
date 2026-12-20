@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import type { WeeklyReport } from '../domain/reports';
+import type { ReasonStat, WeeklyReport } from '../domain/reports';
 import {
   AlertOctagon, AlertTriangle, Bell, BellRing, Check, CheckCheck, ClipboardList, Clock3, FileClock, FileText,
   BarChart3, Gauge, History, LockKeyhole, LogOut, Phone, PhoneCall, PhoneOff, Plus, Printer, RefreshCw, Send, ShieldCheck, Table2, Trash2, UserCheck, UserRound, Users, Pencil, KeySquare, ArrowRight,
@@ -566,6 +566,7 @@ export function ReportsPage() {
     statusBreakdown: Array<{ label: string; count: number }>;
     reasonBreakdown: Array<{ label: string; count: number }>;
     repeatedStores: Array<{ store: string; count: number }>;
+    reasonStats: ReasonStat[];
     closureBreakdown: Array<{ label: string; count: number }>;
     closureCoverage: { closed: number; withReason: number };
     weekly: WeeklyReport;
@@ -575,7 +576,7 @@ export function ReportsPage() {
       <div className="print-only"><h2>تقرير التقييمات السيئة</h2><small>تاريخ الطباعة: {formatArabicDate(new Date().toISOString(), true)}</small></div>
       <PageHeading eyebrow="تحليل الأداء" title="التقارير" description="تقارير مبنية على كامل نتائج الشيت، وليست على صيغ اللوحة المختصرة داخله." action={data ? <div className="filter-chips">
         {can('act_export') && <button className="button button-outline" onClick={() => {
-          const rows: Array<Array<string | number>> = [['الملخص', 'القيمة'], ['الصفوف المقروءة', data.rowsSeen], ['المقبولة', data.rowsAccepted], ['المستبعدة', data.rowsRejected], ['التذاكر المكررة', data.duplicateTickets.length], [], ['الحالات', 'العدد'], ...data.statusBreakdown.map((i) => [i.label, i.count]), [], ['أسباب عدم الرضا', 'العدد'], ...data.reasonBreakdown.map((i) => [i.label, i.count]), [], ['المتاجر المتكررة (30 يوماً)', 'العدد'], ...data.repeatedStores.map((i) => [i.store, i.count]), [], ['أسباب الإغلاق', 'العدد'], ...data.closureBreakdown.map((i) => [i.label, i.count])];
+          const rows: Array<Array<string | number>> = [['الملخص', 'القيمة'], ['الصفوف المقروءة', data.rowsSeen], ['المقبولة', data.rowsAccepted], ['المستبعدة', data.rowsRejected], ['التذاكر المكررة', data.duplicateTickets.length], [], ['الحالات', 'العدد'], ...data.statusBreakdown.map((i) => [i.label, i.count]), [], ['أسباب عدم الرضا', 'العدد'], ...data.reasonBreakdown.map((i) => [i.label, i.count]), [], ['المتاجر المتكررة (30 يوماً)', 'العدد'], ...data.repeatedStores.map((i) => [i.store, i.count]), [], ['أسباب الإغلاق', 'العدد'], ...data.closureBreakdown.map((i) => [i.label, i.count]), [], ['إحصائيات أسباب المشاكل', ''], ['السبب', 'التذاكر', 'مفتوحة', 'مغلقة', 'نسبة الإغلاق %', 'المتاجر', 'أكثر متجر', 'الجهة المسؤولة', 'أول استجابة (ساعة)'], ...data.reasonStats.map((r) => [r.reason, r.tickets, r.open, r.closed, r.closedRate ?? '', r.stores, r.topStore ? `${r.topStore} (${r.topStoreCount})` : '', r.topParty || '', r.avgFirstResponseHours ?? ''])];
           void exportXlsx(`report-${new Date().toISOString().slice(0, 10)}.xlsx`, 'التقرير', ['البنود', 'القيم'], rows);
         }}><Table2 size={16} /> تصدير Excel</button>}
         <button className="button button-outline" onClick={() => printPage('تقرير التقييمات')}><Printer size={16} /> طباعة / PDF</button>
@@ -618,6 +619,22 @@ export function ReportsPage() {
               <div><h4 className="panel-subtitle">أكثر متابعة هذا الأسبوع</h4>{data.weekly.contactedByWeek.length ? <div className="report-breakdown">{data.weekly.contactedByWeek.map((item) => <div key={item.name}><span>{item.name}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <p className="form-microcopy">ما فيش متابعات مغلقة هذا الأسبوع بعد.</p>}</div>
               <div><h4 className="panel-subtitle">أكثر أسباب عدم الرضا</h4>{data.weekly.topReasons.length ? <div className="report-breakdown">{data.weekly.topReasons.map((item) => <div key={item.label}><span>{item.label}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <p className="form-microcopy">ما فيش أسباب مسجلة.</p>}</div>
             </div>
+          </Panel>
+          <Panel title="إحصائيات أسباب المشاكل" subtitle="لكل سبب: عدد التذاكر والمتاجر المتأثرة، والجهة المسؤولة، وسرعة أول استجابة.">
+            {data.reasonStats.length ? (
+              <div className="table-panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>السبب</th><th>التذاكر</th><th>مفتوحة</th><th>نسبة الإغلاق</th><th>المتاجر</th><th>أكثر متجر</th><th>الجهة</th><th>أول استجابة</th></tr></thead><tbody>
+                {data.reasonStats.map((row) => <tr key={row.reason}>
+                  <td><strong>{row.reason}</strong></td>
+                  <td>{formatNumber(row.tickets)}</td>
+                  <td>{row.open ? <StatusBadge value={`${formatNumber(row.open)} مفتوحة`} /> : '—'}</td>
+                  <td><span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><span className="rate-bar"><i style={{ width: `${row.closedRate ?? 0}%` }} /></span>{row.closedRate ?? 0}%</span></td>
+                  <td>{formatNumber(row.stores)}</td>
+                  <td>{row.topStore ? <>{row.topStore} <small>· {formatNumber(row.topStoreCount)}</small></> : '—'}</td>
+                  <td>{row.topParty || '—'}</td>
+                  <td>{row.avgFirstResponseHours === null ? '—' : `${formatNumber(row.avgFirstResponseHours)} س`}</td>
+                </tr>)}
+              </tbody></table></div></div>
+            ) : <EmptyState icon={<BarChart3 size={22} />} title="ما فيش أسباب مسجلة" description="تظهر بعد ما الموظفة تحدد سبب عدم الرضا في التذاكر." />}
           </Panel>
           <Panel title="أسباب إغلاق التذاكر" subtitle={`مُحددة من ${formatNumber(data.closureCoverage.withReason)} من ${formatNumber(data.closureCoverage.closed)} تذكرة مغلقة`}>
             {data.closureBreakdown.length ? <div className="report-breakdown">{data.closureBreakdown.map((item) => <div key={item.label}><span>{item.label}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <EmptyState icon={<Check size={22} />} title="لا توجد تذاكر مغلقة" description="يظهر السبب بعد إغلاق أول تذكرة." />}

@@ -87,3 +87,59 @@ export function weekKeyTripoli(date: Date): string {
   const week = Math.floor((thursday.getTime() - jan1) / 86_400_000 / 7) + 1;
   return `${isoYear}-W${String(week).padStart(2, '0')}`;
 }
+
+export interface ReasonStat {
+  reason: string;
+  tickets: number;
+  open: number;
+  closed: number;
+  closedRate: number | null;
+  stores: number;
+  topStore: string | null;
+  topStoreCount: number;
+  topParty: string | null;
+  avgFirstResponseHours: number | null;
+}
+
+/** Per-reason breakdown: volume, affected stores, responsible party and response speed. Pure and unit tested. */
+export function buildReasonStats(records: readonly Review[]): ReasonStat[] {
+  const groups = new Map<string, Review[]>();
+  for (const review of records) {
+    const reason = (review.dissatisfactionReason || '').trim();
+    if (!reason) continue;
+    const list = groups.get(reason) || [];
+    list.push(review);
+    groups.set(reason, list);
+  }
+  const stats: ReasonStat[] = [];
+  for (const [reason, list] of groups) {
+    const closed = list.filter((review) => review.followupStatus === 'مغلق');
+    const storeCounts = new Map<string, number>();
+    for (const review of list) {
+      const store = (review.store || '').trim();
+      if (store) storeCounts.set(store, (storeCounts.get(store) || 0) + 1);
+    }
+    const topStore = [...storeCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0] || null;
+    const responseHours = closed
+      .map((review) => {
+        const arrival = review.closedAt ? Date.parse(review.closedAt) : Number.NaN;
+        const contacted = review.contactedAt ? Date.parse(review.contactedAt) : Number.NaN;
+        return Number.isFinite(arrival) && Number.isFinite(contacted) && contacted >= arrival ? (contacted - arrival) / 3_600_000 : Number.NaN;
+      })
+      .filter((hours) => Number.isFinite(hours)) as number[];
+    const avg = responseHours.length ? Math.round((responseHours.reduce((sum, hours) => sum + hours, 0) / responseHours.length) * 10) / 10 : null;
+    stats.push({
+      reason,
+      tickets: list.length,
+      open: list.length - closed.length,
+      closed: closed.length,
+      closedRate: Math.round((closed.length / list.length) * 100),
+      stores: storeCounts.size,
+      topStore: topStore ? topStore[0] : null,
+      topStoreCount: topStore ? topStore[1] : 0,
+      topParty: tally(list.map((review) => review.responsibleParty), 1)[0]?.label ?? null,
+      avgFirstResponseHours: avg,
+    });
+  }
+  return stats.sort((a, b) => b.tickets - a.tickets || a.reason.localeCompare(b.reason));
+}

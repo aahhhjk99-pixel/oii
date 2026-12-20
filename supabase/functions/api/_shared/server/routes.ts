@@ -6,7 +6,7 @@ import { authorizeAction, reviewActionContext } from '../src/domain/access-contr
 import { closeFollowup } from '../src/domain/followup.ts';
 import { closureOnTime, closureQuality, computeAgentKpis, DEFAULT_KPI_TARGETS, normalizeTargets, type KpiResult } from './kpis.ts';
 import { resolveUniqueTicket } from '../src/domain/tickets.ts';
-import { buildWeeklyReport, isClosureReason, UNKNOWN_CLOSURE_REASON, weekKeyTripoli } from '../src/domain/reports.ts';
+import { buildReasonStats, buildWeeklyReport, isClosureReason, UNKNOWN_CLOSURE_REASON, weekKeyTripoli } from '../src/domain/reports.ts';
 import { SHEET_LISTS } from '../src/data/sheetLists.ts';
 import { buildCellUpdates, FOLLOWUP_COLUMNS, type FollowupField } from '../src/domain/sheet-writes.ts';
 import {
@@ -1363,6 +1363,7 @@ apiRouter.get('/reports', requirePerm('page_reports'), async (_req, res) => {
     const nowMs = Date.now();
     const weekly = buildWeeklyReport(dataset.records, { startMs: nowMs - 7 * 86_400_000, endMs: nowMs + 60_000 });
     return res.json({
+      reasonStats: buildReasonStats(dataset.records),
       closureBreakdown: [...closureCounts.entries()].map(([label, count]) => ({ label, count }))
         .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
       closureCoverage: { closed: closedRecords.length, withReason: closedRecords.filter((review) => reasonByTicket.has(review.ticketNumber)).length },

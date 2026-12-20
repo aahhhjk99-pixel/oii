@@ -42,3 +42,25 @@ test("week key follows the Tripoli calendar (Libya is UTC+2)", () => {
   assert.equal(weekKeyTripoli(new Date("2026-12-21T08:00:00Z")), "2026-W52");
   assert.equal(weekKeyTripoli(new Date("2027-01-03T08:00:00Z")), "2026-W53");
 });
+
+import { buildReasonStats } from "../../src/domain/reports.ts";
+
+test("reason stats group by issue type with stores, party and response speed", () => {
+  const stats = buildReasonStats([
+    base({ ticketNumber: "A", dissatisfactionReason: "تأخير التوصيل", store: "متجر أ", responsibleParty: "المندوبين", followupStatus: "مغلق", closedAt: "2026-12-18T10:00:00Z", contactedAt: "2026-12-18T12:00:00Z" }),
+    base({ ticketNumber: "B", dissatisfactionReason: "تأخير التوصيل", store: "متجر أ" }),
+    base({ ticketNumber: "C", dissatisfactionReason: "تأخير التوصيل", store: "متجر ب", followupStatus: "مغلق", closedAt: "2026-12-18T10:00:00Z", contactedAt: "2026-12-18T14:00:00Z" }),
+    base({ ticketNumber: "D", dissatisfactionReason: "أسلوب موظف الدعم", store: "متجر ج" }),
+    base({ ticketNumber: "E", dissatisfactionReason: "" }),
+  ]);
+  assert.equal(stats.length, 2);
+  const first = stats[0];
+  assert.equal(first.reason, "تأخير التوصيل");
+  assert.equal(first.tickets, 3);
+  assert.equal(first.open, 1);
+  assert.equal(first.closedRate, 67);
+  assert.equal(first.stores, 2);
+  assert.equal(first.topStore, "متجر أ");
+  assert.equal(first.topParty, "المندوبين");
+  assert.equal(first.avgFirstResponseHours, 3);
+});
