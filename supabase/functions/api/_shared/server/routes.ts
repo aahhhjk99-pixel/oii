@@ -1636,7 +1636,8 @@ apiRouter.post('/alerts/send', requirePerm('act_alerts_send'), async (req, res) 
 apiRouter.get('/users/directory', requirePerm('act_directory'), async (_req, res) => {
   try {
     const { data, error } = await getAdminClient().from('app_users')
-      .select('user_id,full_name,role,is_active').is('deleted_at', null).order('full_name').limit(500);
+      // Deactivated and deleted accounts never appear in pickers, filters or recipient lists.
+      .select('user_id,full_name,role,is_active').is('deleted_at', null).eq('is_active', true).order('full_name').limit(500);
     if (error) return sendError(res, 503, 'users_unavailable', 'تعذر تحميل الحسابات.');
     return res.json({ items: (data || []).map((row) => ({ userId: row.user_id, fullName: row.full_name, role: row.role, isActive: row.is_active })) });
   } catch {
@@ -2075,6 +2076,12 @@ async function computeAchievements(userId: string): Promise<Record<string, unkno
 }
 
 /** Active review agents whose work managers can review. */
+/** Open tickets assigned to a deactivated/deleted account go back to the unassigned queue. */
+async function releaseAssignmentsOf(userId: string) {
+  callQueueCache = null;
+  await getAdminClient().from('review_assignments').delete().eq('assigned_to', userId).then(() => undefined, () => undefined);
+}
+
 async function listReviewAgents(): Promise<Array<{ userId: string; fullName: string }>> {
   const { data } = await getAdminClient().from('app_users')
     .select('user_id,full_name').eq('role', 'review_agent').eq('is_active', true).is('deleted_at', null)
@@ -2599,7 +2606,7 @@ apiRouter.get('/performance', requirePerm('page_performance'), async (req, res) 
     const assignments = (await readAllRows('review_assignments', 'ticket_number,assigned_to')).map((row) => ({
       ticket_number: String(row.ticket_number), assigned_to: String(row.assigned_to),
     }));
-    const { data: users } = await getAdminClient().from('app_users').select('user_id,full_name,role,is_active').is('deleted_at', null).limit(500);
+    const { data: users } = await getAdminClient().from('app_users').select('user_id,full_name,role,is_active').is('deleted_at', null).eq('is_active', true).limit(500);
     const closedAtByTicket = new Map(dataset.records.map((review) => [review.ticketNumber, review.closedAt]));
     const openTickets = new Set(dataset.records.filter((review) => review.followupStatus !== 'مغلق').map((review) => review.ticketNumber));
     const overdueTickets = new Set(dataset.records.filter((review) => review.followupStatus !== 'مغلّق' && review.slaState === 'overdue').map((review) => review.ticketNumber));
@@ -3095,6 +3102,7 @@ apiRouter.delete('/users/:id', requirePerm('act_manage_users'), async (req, res)
       admin.from('user_column_write_grants').delete().eq('user_id', targetId.data),
       admin.from('review_assignments').delete().eq('assigned_to', targetId.data),
     ]).catch(() => undefined);
+    callQueueCache = null;
     await addAudit({
       actorUserId: actor.userId, eventType: 'user_deleted', subjectType: 'user', subjectUserId: targetId.data,
       changedColumns: ['deleted_at', 'email'], oldValues: { deleted_at: false }, newValues: { deleted_at: true, email: 'masked' },
@@ -3280,6 +3288,7 @@ apiRouter.patch('/users/:id', requirePerm('act_manage_users'), async (req, res) 
     if (resettingPassword || parsed.data.isActive === false || nextEmail !== previous.email) {
       await admin.auth.admin.signOut(req.params.id, 'global').catch(() => undefined);
     }
+    if (parsed.data.isActive === false && previous.is_active !== false) await releaseAssignmentsOf(req.params.id);
     const changedColumns: string[] = [];
     const oldValues: Record<string, unknown> = {};
     const newValues: Record<string, unknown> = {};
