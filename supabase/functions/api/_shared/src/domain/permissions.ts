@@ -37,6 +37,7 @@ export const PERMISSIONS: readonly PermissionDef[] = [
   { key: 'page_performance', kind: 'page', section: PAGES, label: 'أداء الفريق', path: '/performance', defaultRoles: STAFF },
   { key: 'page_preferences', kind: 'page', section: PAGES, label: 'تفضيلات الإشعارات', path: '/preferences', defaultRoles: ALL },
   { key: 'page_help', kind: 'page', section: PAGES, label: 'دليل الاستخدام', path: '/help', defaultRoles: ALL, locked: true },
+  { key: 'page_backups', kind: 'page', section: PAGES, label: 'النسخ الاحتياطي', path: '/backups', defaultRoles: MANAGERS },
   { key: 'page_audit', kind: 'page', section: PAGES, label: 'سجل التدقيق', path: '/audit', defaultRoles: ADMIN },
   { key: 'page_users', kind: 'page', section: PAGES, label: 'إدارة الحسابات', path: '/users', defaultRoles: ADMIN, locked: true },
   { key: 'page_settings', kind: 'page', section: PAGES, label: 'الإعدادات', path: '/settings', defaultRoles: ADMIN, locked: true },

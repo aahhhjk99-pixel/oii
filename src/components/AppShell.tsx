@@ -3,8 +3,7 @@ import { getLang, setLang } from '../lib/i18n';
 import { getTheme, setTheme, applyTheme } from '../lib/theme';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, BarChart3, Bell, BookOpen, ClipboardList, FileClock, KeySquare, Languages, LayoutDashboard, LogOut, Menu, Moon, Phone, Settings, ShieldCheck, Star, Sun, Trophy, UserCog, Users, X,
-} from 'lucide-react';
+  Activity, BarChart3, Bell, BookOpen, ClipboardList, FileClock, KeySquare, Languages, LayoutDashboard, LogOut, Menu, Moon, Phone, Settings, ShieldCheck, Star, Sun, Trophy, UserCog, Users, X, History } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type { SystemRole } from '../domain/types';
 import { apiFetch } from '../lib/api';
@@ -76,6 +75,7 @@ const navigation = [
   { to: '/calls', label: 'الاتصالات', icon: Phone, perm: 'page_calls' },
   { to: '/performance', label: 'أداء الفريق', icon: Activity, perm: 'page_performance' },
   { to: '/preferences', label: 'تفضيلات الإشعارات', icon: Bell, perm: 'page_preferences' },
+  { to: '/backups', label: 'النسخ الاحتياطي', icon: History, perm: 'page_backups' },
   { to: '/audit', label: 'سجل التدقيق', icon: ShieldCheck, perm: 'page_audit' },
   { to: '/users', label: 'إدارة الحسابات', icon: Users, perm: 'page_users' },
   { to: '/help', label: 'دليل الاستخدام', icon: BookOpen, perm: 'page_help' },
@@ -85,7 +85,7 @@ const navigation = [
 
 const pageTitles: Array<[string, string]> = [
   ['/reviews/', 'تفاصيل التقييم'], ['/reviews', 'التقييمات'], ['/calls', 'الاتصالات ومحاولات المتابعة'], ['/alerts', 'الإشعارات'],
-  ['/achievements', 'إنجازاتي'], ['/profile', 'إعدادات حسابي'],   ['/reports', 'التقارير'], ['/performance', 'لوحة الأداء'], ['/preferences', 'تفضيلات الإشعارات'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'],
+  ['/achievements', 'إنجازاتي'], ['/profile', 'إعدادات حسابي'],   ['/reports', 'التقارير'], ['/performance', 'لوحة الأداء'], ['/preferences', 'تفضيلات الإشعارات'], ['/calls', 'سجل الاتصالات'], ['/audit', 'سجل التدقيق'], ['/backups', 'النسخ الاحتياطي'],
   ['/help', 'دليل الاستخدام'], ['/users', 'إدارة الحسابات'], ['/access', 'المجموعات والصلاحيات'], ['/settings', 'الإعدادات'], ['/', 'لوحة التحكم'],
 ];
 

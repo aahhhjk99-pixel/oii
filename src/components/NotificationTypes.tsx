@@ -14,6 +14,7 @@ export const NOTIFICATION_TYPE_OPTIONS: Array<{ type: string; label: string }> =
   { type: 'daily_digest', label: 'الملخص الصباحي للمدراء' },
   { type: 'daily_brief', label: 'مهام الموظف لليوم' },
   { type: 'weekly_report', label: 'التقرير الأسبوعي' },
+  { type: 'sheet_edit_detected', label: 'تعديل يدوي في الشيت' },
   { type: 'login_alert', label: 'دخول جديد' },
   { type: 'manual', label: 'رسائل الإدارة' },
   { type: 'sync_failed', label: 'فشل المزامنة' },

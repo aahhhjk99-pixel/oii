@@ -28,6 +28,7 @@ import { readAppsScriptReviewPayload, SheetsBridgeError, writeAppsScriptCells } 
 import { parseReviewSheetPayload, ReviewSheetError, type ReviewDataset } from './review-reader';
 import { connectionStatusFor, MAX_CALL_ATTEMPTS, requiresCallback } from '../src/domain/calls';
 import { activeAccounts, deliverNotifications, recipientsForRoles, type NotificationDraft } from './notifications';
+import { changedColumns, normalizeFollowupValues, runSheetBackupSweep } from './backups';
 
 export const apiRouter = Router();
 const roles: SystemRole[] = ['system_admin', 'company_manager', 'quality_manager', 'review_agent', 'viewer'];
@@ -2794,6 +2795,103 @@ async function readAllRows(table: string, columns: string, pageSize = 1000): Pro
   return rows;
 }
 
+apiRouter.get('/backups', requirePerm('page_backups'), async (req, res) => {
+  try {
+    const admin = getAdminClient();
+    const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    const recent = (await readAllRows('sheet_snapshots', 'ticket_number,captured_at')).filter((row) => String(row.captured_at) >= since);
+    const byTicket = new Map<string, { changes: number; last: string }>();
+    for (const row of recent) {
+      const ticket = String(row.ticket_number);
+      const entry = byTicket.get(ticket) || { changes: 0, last: '' };
+      entry.changes += 1;
+      if (String(row.captured_at) > entry.last) entry.last = String(row.captured_at);
+      byTicket.set(ticket, entry);
+    }
+    const dataset = await readReviewsFromAppsScript().catch(() => null);
+    const storeByTicket = new Map((dataset?.records || []).map((review) => [review.ticketNumber, review.store]));
+    const items = [...byTicket.entries()]
+      .map(([ticket, entry]) => ({ ticketNumber: ticket, store: storeByTicket.get(ticket) || '', changes: entry.changes, lastAt: entry.last }))
+      .sort((a, b) => b.lastAt.localeCompare(a.lastAt)).slice(0, 200);
+    return res.json({ items });
+  } catch {
+    return sendError(res, 503, 'backups_unavailable', 'تعذر تحميل سجل النسخ الاحتياطي.');
+  }
+});
+
+apiRouter.get('/backups/:ticketNumber', requirePerm('page_backups'), async (req, res) => {
+  const ticket = String(req.params.ticketNumber || '').trim();
+  if (!ticket || ticket.length > 128) return sendError(res, 400, 'invalid_ticket_number', 'رقم التذكرة غير صالح.');
+  try {
+    const { data, error } = await getAdminClient().from('sheet_snapshots')
+      .select('snapshot_id,ticket_number,values,captured_at').eq('ticket_number', ticket).order('captured_at', { ascending: false }).limit(50);
+    if (error) return sendError(res, 503, 'backups_unavailable', 'تعذر تحميل النسخ.');
+    return res.json({ items: (data || []).map((row) => ({ snapshotId: row.snapshot_id, ticketNumber: row.ticket_number, values: row.values, capturedAt: row.captured_at })) });
+  } catch {
+    return sendError(res, 503, 'backups_unavailable', 'تعذر تحميل النسخ.');
+  }
+});
+
+apiRouter.post('/backups/:ticketNumber/restore', requirePerm('act_update_review'), async (req, res) => {
+  const ticketNumber = String(req.params.ticketNumber || '').trim();
+  const parsed = z.object({ snapshotId: z.number().int().positive() }).safeParse(req.body);
+  if (!ticketNumber || !parsed.success) return sendError(res, 400, 'invalid_restore', 'اختر نسخة صالحة للاسترجاع.');
+  const auth = authOf(req);
+  try {
+    const admin = getAdminClient();
+    const { data: snapshot, error: snapshotError } = await admin.from('sheet_snapshots')
+      .select('snapshot_id,ticket_number,values,captured_at').eq('snapshot_id', parsed.data.snapshotId).eq('ticket_number', ticketNumber).maybeSingle();
+    if (snapshotError) return sendError(res, 503, 'backups_unavailable', 'تعذر قراءة النسخة.');
+    if (!snapshot) return sendError(res, 404, 'snapshot_not_found', 'النسخة غير موجودة.');
+    if (!(await sheetsWriteIsEnabled())) return sendError(res, 503, 'sheets_write_disabled', 'الكتابة متوقفة حالياً.');
+    const dataset = await readReviewsFromAppsScript({ forceRefresh: true });
+    if (dataset.appsScriptWriteEnabled !== true) return sendError(res, 503, 'apps_script_write_disabled', 'بوابة Apps Script مغلقة.');
+    const resolution = resolveUniqueTicket(dataset.allRecords, ticketNumber);
+    const review = resolution.safe ? dataset.records.find((item) => item.ticketNumber === resolution.record.ticketNumber) : undefined;
+    const currentDisplay = dataset.followupDisplayValuesByTicket.get(ticketNumber);
+    if (!review || !currentDisplay) return sendError(res, 409, 'write_baseline_unavailable', 'تعذر تحديد الصف الحالي بأمان.');
+    const target = normalizeFollowupValues(snapshot.values as Record<string, string>);
+    const currentValues = normalizeFollowupValues(currentDisplay);
+    const diff = changedColumns(currentValues, target);
+    if (!diff.length) return res.json({ status: 'noop', message: 'التذكرة مطابقة لهذه النسخة؛ ما فيش شي للاسترجاع.' });
+    const formulaColumns = dataset.formulaColumnsByTicket.get(ticketNumber) || [];
+    if (diff.some((column) => formulaColumns.includes(column))) {
+      return sendError(res, 409, 'formula_cell_protected', 'إحدى الخلايا المراد استرجاعها تحتوي صيغة؛ أوقفنا الاسترجاع.');
+    }
+    const access = await writableColumnsForUser(auth.userId, auth.profile.role, formulaColumns);
+    if (!access.available || diff.some((column) => !access.columns.includes(column))) {
+      return sendError(res, 403, 'column_permission_required', 'حسابك لا يملك صلاحية كتابة كل الأعمدة المطلوبة.');
+    }
+    const bridgeResult = await writeAppsScriptCells({
+      endpointUrl: GOOGLE_APPS_SCRIPT_URL,
+      secret: GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
+    }, {
+      requestId: crypto.randomUUID(), ticketNumber,
+      expectedDisplayValues: Object.fromEntries(diff.map((column) => [column, currentValues[column]])),
+      desiredValues: Object.fromEntries(diff.map((column) => [column, target[column] || null])),
+    });
+    if (!bridgeResult.ok) return sendError(res, 409, 'restore_failed', 'رفض الجسر الاسترجاع؛ لم يتغير أي شي.');
+    const verified = await readReviewsFromAppsScript({ forceRefresh: true });
+    const verifiedValues = normalizeFollowupValues(verified.followupDisplayValuesByTicket.get(ticketNumber));
+    if (diff.some((column) => verifiedValues[column] !== target[column])) {
+      return sendError(res, 409, 'restore_verify_mismatch', 'لم تتطابق القيم بعد الاسترجاع؛ راجع التذكرة.');
+    }
+    callQueueCache = null;
+    await addAudit({
+      actorUserId: auth.userId, eventType: 'backup_restored', subjectType: 'review', ticketNumber,
+      changedColumns: diff, oldValues: Object.fromEntries(diff.map((column) => [column, currentValues[column]])),
+      newValues: Object.fromEntries(diff.map((column) => [column, target[column]])), outcome: 'success',
+    });
+    await runSheetBackupSweep(verified).catch(() => undefined);
+    return res.json({ status: 'succeeded', message: `تم استرجاع ${diff.length} حقل وتم التحقق منها في الشيت.` });
+  } catch (error) {
+    if (error instanceof ServiceConfigurationError) return sendError(res, 503, 'service_not_configured', 'قاعدة التشغيل غير جاهزة.');
+    if (error instanceof SheetsBridgeError) return sendError(res, 503, error.code, 'تعذر الاتصال بجسر Sheets.');
+    if (error instanceof ReviewSheetError) return sendSheetReadError(res, error);
+    return sendError(res, 503, 'restore_unavailable', 'تعذر إكمال الاسترجاع.');
+  }
+});
+
 /** Deletes read notifications older than 90 days (keeps the table small and queries fast). Runs at most once per day. */
 let archiveRunning = false;
 export async function runNotificationArchive(): Promise<number> {
@@ -2840,6 +2938,8 @@ export async function runNotificationSweep(): Promise<void> {
     const records = dataset.records;
     seen = records.length;
     sweepRetryPending = 0;
+    // Backups + manual-edit detection run on the same fresh snapshot.
+    await runSheetBackupSweep(dataset).catch((error) => console.error('[backups] sweep failed', error instanceof Error ? error.message.slice(0, 60) : 'unknown'));
     if (!records.length) return;
     const { data: previousRun } = await admin.from('sync_state').select('state_key').eq('state_key', 'notification_sweep').maybeSingle();
     const firstRun = !previousRun;

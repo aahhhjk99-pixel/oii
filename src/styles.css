@@ -925,3 +925,23 @@ html, body { overflow-x: clip; max-width: 100%; }
 /* Smooth theme switch */
 html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after { transition: background-color .45s ease, color .45s ease, border-color .45s ease, box-shadow .45s ease, fill .45s ease, stroke .45s ease !important; transition-delay: 0s !important; }
 @media (prefers-reduced-motion: reduce) { html.theme-switching * { transition: none !important; } }
+
+/* Backups page */
+.backup-grid { display: grid; grid-template-columns: minmax(260px, 380px) 1fr; gap: 16px; align-items: start; }
+.backup-search { display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin-bottom: 10px; }
+.backup-search input { border: 0; background: transparent; flex: 1; outline: none; font: inherit; color: inherit; }
+.backup-list { display: grid; gap: 6px; max-height: 560px; overflow: auto; }
+.backup-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; text-align: right; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; cursor: pointer; color: inherit; font: inherit; }
+.backup-row span { display: grid; gap: 2px; min-width: 0; }
+.backup-row small { opacity: .7; font-size: 12px; }
+.backup-row-on, .backup-row:hover { border-color: var(--primary, #62477f); box-shadow: var(--shadow); }
+.backup-count { white-space: nowrap; font-size: 12px; font-weight: 700; color: var(--gold, #bd9047); }
+.backup-snapshots { display: grid; gap: 10px; }
+.backup-snapshots details { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface); }
+.backup-snapshots summary { cursor: pointer; display: flex; justify-content: space-between; gap: 10px; font-weight: 700; }
+.backup-snapshots summary em { font-style: normal; font-size: 12px; color: var(--primary, #62477f); }
+.backup-values { display: grid; gap: 6px; margin: 10px 0; }
+.backup-values div { display: grid; grid-template-columns: 150px 1fr; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.backup-values dt { opacity: .7; font-size: 13px; }
+.backup-values dd { margin: 0; white-space: pre-wrap; word-break: break-word; }
+@media (max-width: 900px) { .backup-grid { grid-template-columns: 1fr; } .backup-values div { grid-template-columns: 110px 1fr; } }

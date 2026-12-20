@@ -19,6 +19,7 @@ export const NOTIFICATION_TYPE_LABELS: Record<string, string> = {
   manual: 'رسالة من الإدارة',
   daily_brief: 'مهامك لليوم',
   weekly_report: 'التقرير الأسبوعي',
+  sheet_edit_detected: 'تعديل يدوي في الشيت',
   daily_digest: 'الملخص الصباحي',
   other: 'تنبيه عام',
 };

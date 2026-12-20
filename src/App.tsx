@@ -11,6 +11,7 @@ const DashboardPage = lazy(() => import('./pages/DashboardPage').then((module) =
 const ReviewsPage = lazy(() => import('./pages/ReviewsPage').then((module) => ({ default: module.ReviewsPage })));
 const ReviewDetailPage = lazy(() => import('./pages/ReviewDetailPage').then((module) => ({ default: module.ReviewDetailPage })));
 const AlertsPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.AlertsPage })));
+const BackupsPage = lazy(() => import('./pages/BackupsPage').then((module) => ({ default: module.BackupsPage })));
 const AuditPage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.AuditPage })));
 const PreferencesPage = lazy(() => import('./pages/PreferencesPage').then((module) => ({ default: module.PreferencesPage })));
 const PerformancePage = lazy(() => import('./pages/OperationalPages').then((module) => ({ default: module.PerformancePage })));
@@ -256,6 +257,7 @@ export function App() {
             <Route path="achievements" element={<AchievementsPage />} />
             <Route path="profile" element={<MyProfilePage />} />
             <Route path="performance" element={<Guarded perm="page_performance"><PerformancePage /></Guarded>} />
+            <Route path="backups" element={<Guarded perm="page_backups"><BackupsPage /></Guarded>} />
             <Route path="audit" element={<Guarded perm="page_audit"><AuditPage /></Guarded>} />
             <Route path="users" element={<Guarded perm="page_users"><UsersPage /></Guarded>} />
             <Route path="help" element={<Guarded perm="page_help"><HelpPage /></Guarded>} />

@@ -96,6 +96,7 @@ function alertIcon(type: string) {
   if (type === 'call_update') return <Phone size={19} />;
   if (type === 'daily_digest' || type === 'weekly_report') return <ClipboardList size={19} />;
   if (type === 'daily_brief') return <ListTodo size={19} />;
+  if (type === 'sheet_edit_detected') return <AlertTriangle size={19} />;
   if (type === 'login_alert') return <ShieldCheck size={19} />;
   if (type === 'note_added') return <FileText size={19} />;
   if (type === 'priority_changed') return <AlertOctagon size={19} />;
@@ -1037,7 +1038,7 @@ function alertLabel(value: string) {
     new_review: 'تقييم سلبي جديد', call_due: 'موعد اتصال مستحق', repeat_store_issue: 'تكرار تقييمات لمتجر',
     merchant_at_risk: 'التاجر يفكر في إيقاف التعامل', sync_failed: 'فشل في المزامنة',
     write_conflict: 'تعارض في بيانات المتابعة', followup_overdue: 'تجاوز مهلة 24 ساعة', write_pending: 'تحديث بانتظار الإرسال',
-    call_exhausted: 'استنفاد المحاولات الثلاث', callback_due: 'موعد إعادة الاتصال', assignment: 'إسناد تذكرة', manual: 'رسالة من الإدارة', call_update: 'تحديث اتصال', daily_digest: 'ملخص اليوم', daily_brief: 'مهامك لليوم', weekly_report: 'التقرير الأسبوعي', login_alert: 'دخول جديد', note_added: 'ملاحظة داخلية', priority_changed: 'تغيير أولوية',
+    call_exhausted: 'استنفاد المحاولات الثلاث', callback_due: 'موعد إعادة الاتصال', assignment: 'إسناد تذكرة', manual: 'رسالة من الإدارة', call_update: 'تحديث اتصال', daily_digest: 'ملخص اليوم', daily_brief: 'مهامك لليوم', weekly_report: 'التقرير الأسبوعي', sheet_edit_detected: 'تعديل يدوي في الشيت', login_alert: 'دخول جديد', note_added: 'ملاحظة داخلية', priority_changed: 'تغيير أولوية',
   };
   return labels[value] || 'تنبيه متابعة';
 }
@@ -1048,7 +1049,7 @@ function auditLabel(value: string) {
   const labels: Record<string, string> = {
     user_created: 'إنشاء حساب', user_disabled: 'تعطيل حساب', user_role_changed: 'تغيير دور',
     column_permission_granted: 'منح صلاحية عمود', column_permission_revoked: 'سحب صلاحية عمود', call_logged: 'تسجيل اتصال', assignment_changed: 'إسناد/إلغاء إسناد',
-    followup_updated: 'تحديث متابعة', write_queued: 'إضافة تحديث معلّق', write_succeeded: 'نجاح كتابة',
+    followup_updated: 'تحديث متابعة', write_queued: 'إضافة تحديث معلّق', write_succeeded: 'نجاح كتابة', backup_restored: 'استرجاع نسخة احتياطية',
     write_failed: 'فشل كتابة', write_conflict: 'تعارض كتابة', sync_started: 'بدء مزامنة', sync_succeeded: 'نجاح مزامنة',
     sync_failed: 'فشل مزامنة', notification_created: 'إنشاء تنبيه', setting_changed: 'تغيير إعداد', other: 'عملية أخرى',
     note_added: 'إضافة ملاحظة', note_deleted: 'حذف ملاحظة', priority_changed: 'تغيير أولوية', login_alert: 'دخول جديد', signout_all: 'خروج من كل الأجهزة', notifications_archived: 'أرشفة إشعارات قديمة', password_change_completed: 'تغيير كلمة المرور', user_deleted: 'حذف حساب', user_updated: 'تعديل بيانات حساب', user_email_changed: 'تغيير بريد الحساب', user_password_reset: 'إعادة تعيين كلمة المرور', permission_group_created: 'إنشاء مجموعة صلاحيات', permission_group_updated: 'تعديل مجموعة صلاحيات', permission_group_deleted: 'حذف مجموعة صلاحيات', user_permissions_changed: 'تغيير صلاحيات حساب', feature_toggled: 'تشغيل/إيقاف مكون',
