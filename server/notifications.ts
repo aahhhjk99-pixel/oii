@@ -17,6 +17,9 @@ export const NOTIFICATION_TYPE_LABELS: Record<string, string> = {
   callback_due: 'موعد إعادة الاتصال',
   assignment: 'إسناد تذكرة لك',
   manual: 'رسالة من الإدارة',
+  daily_brief: 'مهامك لليوم',
+  weekly_report: 'التقرير الأسبوعي',
+  daily_digest: 'الملخص الصباحي',
   other: 'تنبيه عام',
 };
 

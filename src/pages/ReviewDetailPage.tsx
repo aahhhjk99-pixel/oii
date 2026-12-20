@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { CLOSURE_REASONS } from '../domain/reports';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Check, Clock3, PlayCircle, FileText, History, LoaderCircle, MessageSquarePlus, Phone, ShieldAlert, Trash2, UserRound, Star } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
@@ -18,6 +19,7 @@ interface WorkStart { startedAt: string; source: string; name: string; mine: boo
 
 interface ReviewDetailResponse {
   review: Review;
+  closureReason?: { reason: string; note: string | null; closedAt: string } | null;
   expectedValues: Record<keyof FollowupForm, string | null>;
   cellValues: Record<string, string>;
   cellEditValues: Record<string, string | number | boolean | null>;
@@ -59,6 +61,8 @@ type FollowupForm = {
 
 interface PendingWrite {
   requestId: string;
+  closureReason?: string;
+  closureNote?: string | null;
   changes: Partial<Record<keyof FollowupForm, string | null>>;
   expectedValues: Partial<Record<keyof FollowupForm, string | null>>;
 }
@@ -157,6 +161,8 @@ export function ReviewDetailPage() {
   const [cellForm, setCellForm] = useState<Partial<Record<GeneralCellColumn, string>>>({});
   const [cellBaselineForm, setCellBaselineForm] = useState<Partial<Record<GeneralCellColumn, string>>>({});
   const [pendingWrite, setPendingWrite] = useState<PendingWrite | null>(null);
+  const [closureReason, setClosureReason] = useState('');
+  const [closureNote, setClosureNote] = useState('');
   const [pendingCellWrite, setPendingCellWrite] = useState<PendingCellWrite | null>(null);
   const [callOutcome, setCallOutcome] = useState<CallOutcome>('no_answer');
   const [suggestClose, setSuggestClose] = useState(false);
@@ -186,6 +192,8 @@ export function ReviewDetailPage() {
       setCellBaselineForm(initialCells);
       setPendingWrite(null);
       setPendingCellWrite(null);
+      setClosureReason(normalized.closureReason?.reason || '');
+      setClosureNote(normalized.closureReason?.note || '');
       setError(null);
     }).catch((reason) => {
       if (!alive) return;
@@ -211,6 +219,13 @@ export function ReviewDetailPage() {
       ['traderStatus', 'traderStatus'], ['traderNotes', 'traderNotes'],
       ['followupStatus', 'followupStatus'], ['contactedBy', 'contactedBy'],
     ];
+    const closingNow = form.followupStatus === 'مغلق';
+    if (closingNow && !closureReason) {
+      setError(new ApiError('اختر «سبب الإغلاق» قبل إغلاق التذكرة.', 422, 'closure_reason_required'));
+      setBusy(false);
+      return;
+    }
+    const reasonChanged = Boolean(detail.closureReason) ? closureReason !== detail.closureReason?.reason || closureNote !== (detail.closureReason?.note || '') : closingNow;
     let payload = pendingWrite;
     if (!payload) {
       const changes: PendingWrite['changes'] = {};
@@ -226,7 +241,7 @@ export function ReviewDetailPage() {
           expectedValues[field] = detail.expectedValues[field] ?? null;
         }
       }
-      if (Object.keys(changes).length === 0) {
+      if (Object.keys(changes).length === 0 && !reasonChanged) {
         const wanted = form.followupStatus === MERCHANT_WAIT_STATUS;
         if (wanted === Boolean(detail.merchantWait)) {
           setSuccess('ما فيش تغييرات جديدة للحفظ.');
@@ -236,6 +251,10 @@ export function ReviewDetailPage() {
         payload = null;
       } else {
         payload = { requestId: crypto.randomUUID(), changes, expectedValues };
+        if (reasonChanged && (closingNow || Object.keys(changes).length > 0)) {
+          payload.closureReason = closureReason || undefined;
+          payload.closureNote = closureNote || null;
+        }
         setPendingWrite(payload);
       }
     }
@@ -441,7 +460,7 @@ export function ReviewDetailPage() {
           <StatusBadge value={review.operationalStatus || review.followupStatus || 'جديد'} />
         </div>}
       />
-      <MessageTemplates store={review.store || 'المتجر'} ticketNumber={review.ticketNumber} />
+      <MessageTemplates store={review.store || 'المتجر'} ticketNumber={review.ticketNumber} reason={form.dissatisfactionReason || review.dissatisfactionReason} />
       {detail.duplicateTicket && <Notice title="التذكرة مكررة في المصدر" tone="danger">القراءة متاحة للمراجعة فقط؛ لن يُسمح بالتحديث أو الكتابة لهذه التذكرة.</Notice>}
       {error && <Notice title="تعذر إكمال الإجراء" tone="danger">{error.message}</Notice>}
       {success && <Notice title="تم تسجيل الإجراء" tone="success">{success}</Notice>}
@@ -562,6 +581,10 @@ export function ReviewDetailPage() {
                 <ComboSelect label="الرضا بعد الاتصال" value={form.satisfaction} values={SHEET_LISTS.satisfaction} onChange={(v) => update('satisfaction', v)} disabled={!detail.editableColumns.includes('Q')} />
                 <ComboSelect label="وضع التاجر" value={form.traderStatus} values={SHEET_LISTS.traderStatus} onChange={(v) => update('traderStatus', v)} disabled={!detail.editableColumns.includes('R')} />
                 <ListSelect label="حالة المتابعة" value={form.followupStatus} values={FOLLOWUP_STATUS_OPTIONS} onChange={(v) => update('followupStatus', v)} disabled={!detail.editableColumns.includes('T')} />
+                {(form.followupStatus === 'مغلق' || detail.closureReason) && <>
+                  <ListSelect label="سبب الإغلاق" value={closureReason} values={CLOSURE_REASONS} onChange={setClosureReason} disabled={form.followupStatus !== 'مغلق' && Boolean(detail.closureReason)} />
+                  <FormField label="ملاحظة الإغلاق (اختياري)" hint="تُحفظ في قاعدة التشغيل فقط، ولا تُكتب في الشيت."><input value={closureNote} onChange={(event) => setClosureNote(event.target.value)} maxLength={300} placeholder="مثال: ردّ بعد 3 أيام ووافق على الحل…" /></FormField>
+                </>}
                 <FormField label="الموظف الذي اتصل"><input value={form.contactedBy} onChange={(event) => update('contactedBy', event.target.value)} maxLength={160} disabled={!detail.editableColumns.includes('U')} /></FormField>
                 <div className="form-field field-wide"><FormField label="ملاحظات التاجر وخطة المتابعة" hint="إذا ظلت المشكلة قائمة، دوّن هنا الخطوة التالية. لا تُدخل بيانات مالية أو وعوداً غير مصرح بها."><textarea rows={4} value={form.traderNotes} onChange={(event) => update('traderNotes', event.target.value)} maxLength={3000} placeholder="اكتب ملاحظة التاجر وخطوة المتابعة عند الحاجة…" disabled={!detail.editableColumns.includes('S')} /></FormField></div>
                 </fieldset>

@@ -6,6 +6,7 @@ import { authorizeAction, reviewActionContext } from '../src/domain/access-contr
 import { closeFollowup } from '../src/domain/followup';
 import { closureOnTime, closureQuality, computeAgentKpis, DEFAULT_KPI_TARGETS, normalizeTargets, type KpiResult } from './kpis';
 import { resolveUniqueTicket } from '../src/domain/tickets';
+import { buildWeeklyReport, isClosureReason, UNKNOWN_CLOSURE_REASON, weekKeyTripoli } from '../src/domain/reports';
 import { SHEET_LISTS } from '../src/data/sheetLists';
 import { buildCellUpdates, FOLLOWUP_COLUMNS, type FollowupField } from '../src/domain/sheet-writes';
 import {
@@ -55,9 +56,13 @@ const followupUpdateSchema = z.object({
   requestId: z.string().uuid(),
   changes: z.record(z.string(), z.string().max(3000).nullable()),
   expectedValues: z.record(z.string(), z.string().max(3000).nullable()),
+  /** Administrative closure reason (stored in Supabase, not in the sheet). */
+  closureReason: z.string().trim().max(200).optional(),
+  closureNote: z.string().trim().max(500).nullish(),
 }).strict().superRefine((value, context) => {
   const changed = Object.keys(value.changes);
   const expected = Object.keys(value.expectedValues);
+  if (changed.length === 0 && value.closureReason) return; // reason-only update on an already closed ticket
   if (changed.length === 0 || changed.length !== expected.length || changed.some((field) => !Object.hasOwn(value.expectedValues, field))) {
     context.addIssue({ code: 'custom', message: 'يجب إرسال القيم السابقة لكل حقل متغير فقط.' });
   }
@@ -799,8 +804,11 @@ apiRouter.get('/reviews/:ticketNumber', requirePerm('page_review_detail', 'page_
       startedAt: workStartRow.started_at as string, source: workStartRow.source as string,
       name: workStartNames.get(workStartRow.started_by) || 'موظف', mine: workStartRow.started_by === auth.userId,
     } : null;
+    const { data: closureRow } = await getAdminClient().from('ticket_closure_reasons')
+      .select('reason,note,closed_at').eq('ticket_number', review.ticketNumber).maybeSingle();
     return res.json({
       workStart,
+      closureReason: closureRow ? { reason: closureRow.reason as string, note: (closureRow.note as string | null) ?? null, closedAt: closureRow.closed_at as string } : null,
       review,
       expectedValues: formValuesFromDisplay(displayValues),
       cellValues,
@@ -871,6 +879,16 @@ apiRouter.post('/reviews/:ticketNumber/updates', requirePerm('act_update_review'
   const clientDesiredValues: Record<string, string | null> = Object.fromEntries(updates.map(({ column, value }) => [
     column, value === null || value === '' ? null : String(value),
   ]));
+  if (updates.length === 0) {
+    // Reason-only update: the sheet is untouched, only the administrative reason changes.
+    const reason = parsed.data.closureReason && isClosureReason(parsed.data.closureReason) ? parsed.data.closureReason : UNKNOWN_CLOSURE_REASON;
+    const { error: reasonError } = await getAdminClient().from('ticket_closure_reasons').upsert({
+      ticket_number: ticketNumber, reason, note: parsed.data.closureNote || null,
+      closed_by: auth.userId, updated_at: new Date().toISOString(),
+    }, { onConflict: 'ticket_number' });
+    if (reasonError) return sendError(res, 503, 'closure_reason_failed', 'تعذر حفظ سبب الإغلاق؛ حاول مرة أخرى.');
+    return res.json({ status: 'succeeded', requestId, message: 'تم حفظ سبب الإغلاق.' });
+  }
   const columnAccess = await writableColumnsForUser(auth.userId, auth.profile.role);
   if (!columnAccess.available) return sendError(res, 503, 'column_permissions_unavailable', 'تعذر التحقق من صلاحيات الأعمدة؛ لم نسجل طلباً ولم نكتب إلى الشيت.');
   if (targetColumns.some((column) => !columnAccess.columns.includes(column))) {
@@ -934,6 +952,9 @@ apiRouter.post('/reviews/:ticketNumber/updates', requirePerm('act_update_review'
         : sendError(res, 403, 'followup_forbidden', 'ليست لديك صلاحية تنفيذ تحديث المتابعة المطلوب.');
     }
     if (requestedStatus === 'مغلق') {
+      if (!parsed.data.closureReason) {
+        return sendError(res, 400, 'closure_reason_required', 'اختر «سبب الإغلاق» قبل إغلاق التذكرة.');
+      }
       const effectiveConnectionStatus = Object.hasOwn(parsed.data.changes, 'connectionStatus')
         ? parsed.data.changes.connectionStatus
         : review.connectionStatus;
@@ -1124,6 +1145,14 @@ apiRouter.post('/reviews/:ticketNumber/updates', requirePerm('act_update_review'
       changedColumns: targetColumns, oldValues: priorValues, newValues: desiredValues, outcome: 'success',
     });
     await autoRecordWorkStart(ticketNumber, auth.userId, now);
+    if (desiredValues.T === 'مغلق') {
+      const reason = parsed.data.closureReason && isClosureReason(parsed.data.closureReason)
+        ? parsed.data.closureReason : UNKNOWN_CLOSURE_REASON;
+      await admin.from('ticket_closure_reasons').upsert({
+        ticket_number: ticketNumber, reason, note: parsed.data.closureNote || null,
+        closed_by: auth.userId, updated_at: new Date().toISOString(),
+      }, { onConflict: 'ticket_number' }).then(() => undefined, () => undefined);
+    }
     const { error: completeError } = await admin.from('pending_sheet_writes').update({
       status: 'succeeded', last_error_code: null, updated_at: new Date().toISOString(),
     }).eq('request_id', requestId);
@@ -1309,7 +1338,24 @@ apiRouter.get('/reports', requirePerm('page_reports'), async (_req, res) => {
         .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)).slice(0, 10);
     };
     const metrics = calculateDashboardMetrics(dataset.records.map(toAnalyticsRecord), dataset.syncedAt);
+    const closedRecords = dataset.records.filter((review) => review.followupStatus === 'مغلق');
+    const closureRows = closedRecords.length
+      ? (await getAdminClient().from('ticket_closure_reasons').select('ticket_number,reason')
+        .in('ticket_number', closedRecords.slice(0, 1000).map((review) => review.ticketNumber)).limit(1000)).data || []
+      : [];
+    const reasonByTicket = new Map(closureRows.map((row) => [String(row.ticket_number), String(row.reason)]));
+    const closureCounts = new Map<string, number>();
+    for (const review of closedRecords) {
+      const label = reasonByTicket.get(review.ticketNumber) || UNKNOWN_CLOSURE_REASON;
+      closureCounts.set(label, (closureCounts.get(label) || 0) + 1);
+    }
+    const nowMs = Date.now();
+    const weekly = buildWeeklyReport(dataset.records, { startMs: nowMs - 7 * 86_400_000, endMs: nowMs + 60_000 });
     return res.json({
+      closureBreakdown: [...closureCounts.entries()].map(([label, count]) => ({ label, count }))
+        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
+      closureCoverage: { closed: closedRecords.length, withReason: closedRecords.filter((review) => reasonByTicket.has(review.ticketNumber)).length },
+      weekly,
       readOnly: true,
       writeEnabled: false,
       sourceReadAt: dataset.syncedAt,
@@ -1332,20 +1378,20 @@ apiRouter.get('/call-script', requirePerm('widget_call_script'), (_req, res) => 
 apiRouter.get('/message-templates', requirePerm('page_reviews'), async (_req, res) => {
   try {
     const { data, error } = await getAdminClient().from('message_templates')
-      .select('template_id,name,body,sort_order,updated_at').order('sort_order').limit(100);
+      .select('template_id,name,body,sort_order,updated_at,category').order('sort_order').limit(100);
     if (error) return sendError(res, 503, 'templates_unavailable', 'تعذر تحميل القوالب.');
-    return res.json({ items: (data || []).map((row) => ({ templateId: row.template_id, name: row.name, body: row.body, sortOrder: row.sort_order, updatedAt: row.updated_at })) });
+    return res.json({ items: (data || []).map((row) => ({ templateId: row.template_id, name: row.name, body: row.body, sortOrder: row.sort_order, updatedAt: row.updated_at, category: (row.category as string) || 'عام' })) });
   } catch { return sendError(res, 503, 'templates_unavailable', 'تعذر تحميل القوالب.'); }
 });
 
-const templateSchema = z.object({ name: z.string().trim().min(2).max(80), body: z.string().trim().min(5).max(2000), sortOrder: z.number().int().min(0).max(10000).optional() });
+const templateSchema = z.object({ name: z.string().trim().min(2).max(80), body: z.string().trim().min(5).max(2000), sortOrder: z.number().int().min(0).max(10000).optional(), category: z.string().trim().min(2).max(80).optional() });
 
 apiRouter.post('/message-templates', requirePerm('act_alerts_send'), async (req, res) => {
   const parsed = templateSchema.safeParse(req.body);
   if (!parsed.success) return sendError(res, 400, 'invalid_template', 'اسم القالب ونصه مطلوبان.');
   try {
     const { data, error } = await getAdminClient().from('message_templates').insert({
-      name: parsed.data.name, body: parsed.data.body, sort_order: parsed.data.sortOrder ?? 100, updated_by: authOf(req).userId,
+      name: parsed.data.name, body: parsed.data.body, sort_order: parsed.data.sortOrder ?? 100, category: parsed.data.category || 'عام', updated_by: authOf(req).userId,
     }).select('template_id').single();
     if (error || !data) return sendError(res, 503, 'template_save_failed', 'تعذر إنشاء القالب.');
     await addAudit({ actorUserId: authOf(req).userId, eventType: 'other', subjectType: 'system', newValues: { features: { template: parsed.data.name } } });
@@ -1361,6 +1407,7 @@ apiRouter.patch('/message-templates/:id', requirePerm('act_alerts_send'), async 
     if (parsed.data.name !== undefined) patch.name = parsed.data.name;
     if (parsed.data.body !== undefined) patch.body = parsed.data.body;
     if (parsed.data.sortOrder !== undefined) patch.sort_order = parsed.data.sortOrder;
+    if (parsed.data.category !== undefined) patch.category = parsed.data.category;
     const { data, error } = await getAdminClient().from('message_templates').update(patch).eq('template_id', req.params.id).select('template_id').maybeSingle();
     if (error || !data) return sendError(res, 404, 'template_not_found', 'القالب غير موجود.');
     return res.json({ ok: true, message: 'تم حفظ القالب.' });
@@ -2864,6 +2911,43 @@ export async function runNotificationSweep(): Promise<void> {
         message: `التذاكر المفتوحة: ${open.length} · متأخرة: ${open.filter((review) => review.slaState === 'overdue').length} · تقترب من الموعد: ${open.filter((review) => review.slaState === 'due_soon').length} · بلا أي محاولة: ${open.filter((review) => !latestByTicket.has(review.ticketNumber)).length}.`,
         recipients: managers, dedupeKey: `digest:${dateTripoli}`,
       });
+      // Per-agent morning brief: only what the agent herself needs to act on today.
+      const weekdayTripoli = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Tripoli', weekday: 'short' }).format(new Date(now));
+      const byOwner = new Map<string, Review[]>();
+      for (const review of open) {
+        const owner = assignedTo.get(review.ticketNumber);
+        if (!owner) continue;
+        const list = byOwner.get(owner) || [];
+        list.push(review);
+        byOwner.set(owner, list);
+      }
+      const todayMs = (value: string | null) => {
+        const ms = value ? Date.parse(value) : Number.NaN;
+        return Number.isFinite(ms) ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Tripoli', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms)) : '';
+      };
+      for (const [owner, list] of byOwner) {
+        const noAttempts = list.filter((review) => !latestByTicket.has(review.ticketNumber));
+        const dueToday = list.filter((review) => todayMs(review.contactBefore) === dateTripoli && review.slaState !== 'overdue');
+        const overdue = list.filter((review) => review.slaState === 'overdue');
+        const merchantWait = list.filter((review) => review.operationalStatus === 'بانتظار رد التاجر' || (latestByTicket.get(review.ticketNumber)?.callback_at && Date.parse(latestByTicket.get(review.ticketNumber)!.callback_at!) <= now));
+        if (!noAttempts.length && !dueToday.length && !overdue.length && !merchantWait.length) continue;
+        const first = [...noAttempts, ...dueToday, ...overdue].find((review) => !merchantWait.includes(review)) || list[0];
+        auto.push({
+          type: 'daily_brief', title: 'مهامك لليوم', severity: overdue.length ? 'danger' as const : 'info' as const,
+          message: `جديدة بلا اتصال: ${noAttempts.length} · موعد اتصالها اليوم: ${dueToday.length} · متأخرة: ${overdue.length} · بانتظار رد التاجر: ${merchantWait.length}.${first ? ` ابدأ بـ ${first.store || 'متجر'} (تذكرة ${first.ticketNumber}).` : ''}`,
+          ticketNumber: first ? first.ticketNumber : null, recipients: [owner], dedupeKey: `brief:${owner}:${dateTripoli}`,
+        });
+      }
+      if (weekdayTripoli === 'Sun') {
+        const weekly = buildWeeklyReport(records, { startMs: now - 7 * 86_400_000, endMs: now + 60_000 });
+        const weekLeaders = weekly.contactedByWeek.slice(0, 3).map((item) => `${item.name} ${item.count}`).join('، ');
+        auto.push({
+          type: 'weekly_report', title: `التقرير الأسبوعي ${weekKeyTripoli(new Date(now))}`, severity: 'info',
+          message: `جديد هذا الأسبوع: ${weekly.newThisWeek} · مغلق: ${weekly.closedThisWeek} · مفتوح: ${weekly.open} (متأخر ${weekly.overdueOpen}) · بانتظار رد التاجر: ${weekly.merchantWait} · تجار يفكّرون يوقفون: ${weekly.merchantAtRisk}.${weekLeaders ? ` أكثر متابعة: ${weekLeaders}.` : ''}${weekly.topReasons[0] ? ` أكثر سبب: ${weekly.topReasons[0].label}.` : ''}`,
+          recipients: recipientsForRoles(accounts, ['company_manager', 'quality_manager', 'system_admin']),
+          dedupeKey: `weekly:${weekKeyTripoli(new Date(now))}`,
+        });
+      }
     }
     if (auto.length) {
       created += await deliverNotifications(auto).catch((error) => { errorCode = 'AUTO_NOTIFY'; throw error; });

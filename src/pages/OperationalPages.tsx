@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import type { WeeklyReport } from '../domain/reports';
 import {
   AlertOctagon, AlertTriangle, Bell, BellRing, Check, CheckCheck, ClipboardList, Clock3, FileClock, FileText,
   BarChart3, Gauge, History, LockKeyhole, LogOut, Phone, PhoneCall, PhoneOff, Plus, Printer, RefreshCw, Send, ShieldCheck, Table2, Trash2, UserCheck, UserRound, Users, Pencil, KeySquare, ArrowRight,
+  ListTodo,
 } from 'lucide-react';
 import { EmptyState, FormField, LoadingState, Notice, PageHeading, Panel, StatusBadge } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
@@ -92,7 +94,8 @@ function alertIcon(type: string) {
   if (type === 'manual') return <Send size={19} />;
   if (type === 'merchant_at_risk') return <AlertTriangle size={19} />;
   if (type === 'call_update') return <Phone size={19} />;
-  if (type === 'daily_digest') return <ClipboardList size={19} />;
+  if (type === 'daily_digest' || type === 'weekly_report') return <ClipboardList size={19} />;
+  if (type === 'daily_brief') return <ListTodo size={19} />;
   if (type === 'login_alert') return <ShieldCheck size={19} />;
   if (type === 'note_added') return <FileText size={19} />;
   if (type === 'priority_changed') return <AlertOctagon size={19} />;
@@ -563,13 +566,16 @@ export function ReportsPage() {
     statusBreakdown: Array<{ label: string; count: number }>;
     reasonBreakdown: Array<{ label: string; count: number }>;
     repeatedStores: Array<{ store: string; count: number }>;
+    closureBreakdown: Array<{ label: string; count: number }>;
+    closureCoverage: { closed: number; withReason: number };
+    weekly: WeeklyReport;
   }>('/api/reports', session?.access_token);
   return (
     <div className="page-stack">
       <div className="print-only"><h2>تقرير التقييمات السيئة</h2><small>تاريخ الطباعة: {formatArabicDate(new Date().toISOString(), true)}</small></div>
       <PageHeading eyebrow="تحليل الأداء" title="التقارير" description="تقارير مبنية على كامل نتائج الشيت، وليست على صيغ اللوحة المختصرة داخله." action={data ? <div className="filter-chips">
         {can('act_export') && <button className="button button-outline" onClick={() => {
-          const rows: Array<Array<string | number>> = [['الملخص', 'القيمة'], ['الصفوف المقروءة', data.rowsSeen], ['المقبولة', data.rowsAccepted], ['المستبعدة', data.rowsRejected], ['التذاكر المكررة', data.duplicateTickets.length], [], ['الحالات', 'العدد'], ...data.statusBreakdown.map((i) => [i.label, i.count]), [], ['أسباب عدم الرضا', 'العدد'], ...data.reasonBreakdown.map((i) => [i.label, i.count]), [], ['المتاجر المتكررة (30 يوماً)', 'العدد'], ...data.repeatedStores.map((i) => [i.store, i.count])];
+          const rows: Array<Array<string | number>> = [['الملخص', 'القيمة'], ['الصفوف المقروءة', data.rowsSeen], ['المقبولة', data.rowsAccepted], ['المستبعدة', data.rowsRejected], ['التذاكر المكررة', data.duplicateTickets.length], [], ['الحالات', 'العدد'], ...data.statusBreakdown.map((i) => [i.label, i.count]), [], ['أسباب عدم الرضا', 'العدد'], ...data.reasonBreakdown.map((i) => [i.label, i.count]), [], ['المتاجر المتكررة (30 يوماً)', 'العدد'], ...data.repeatedStores.map((i) => [i.store, i.count]), [], ['أسباب الإغلاق', 'العدد'], ...data.closureBreakdown.map((i) => [i.label, i.count])];
           void exportXlsx(`report-${new Date().toISOString().slice(0, 10)}.xlsx`, 'التقرير', ['البنود', 'القيم'], rows);
         }}><Table2 size={16} /> تصدير Excel</button>}
         <button className="button button-outline" onClick={() => printPage('تقرير التقييمات')}><Printer size={16} /> طباعة / PDF</button>
@@ -595,6 +601,27 @@ export function ReportsPage() {
             </Panel>
           </div>
           {data.missingTicketCount > 0 && <Notice title="صفوف تحتاج مراجعة" tone="warning">هناك {formatNumber(data.missingTicketCount)} صفوف غير فارغة من دون رقم تذكرة؛ لم تُدرج في التقارير التشغيلية.</Notice>}
+        </>
+      )}
+      {data && (
+        <>
+          <Panel title="التقرير الأسبوعي (آخر 7 أيام)" subtitle="يُرسل تلقائياً لمديري الشركة والجودة والنظام صباح كل أحد.">
+            <div className="perf-grid">
+              <div className="perf-card"><strong><BellRing size={13} /> جديد</strong><span>{formatNumber(data.weekly.newThisWeek)}</span></div>
+              <div className="perf-card"><strong><Check size={13} /> مغلق</strong><span>{formatNumber(data.weekly.closedThisWeek)}</span></div>
+              <div className="perf-card"><strong><ClipboardList size={13} /> مفتوح</strong><span>{formatNumber(data.weekly.open)}</span></div>
+              <div className="perf-card"><strong><AlertOctagon size={13} /> متأخر</strong><span>{formatNumber(data.weekly.overdueOpen)}</span></div>
+              <div className="perf-card"><strong><Clock3 size={13} /> بانتظار رد التاجر</strong><span>{formatNumber(data.weekly.merchantWait)}</span></div>
+              <div className="perf-card"><strong><AlertTriangle size={13} /> يفكّر يوقف</strong><span>{formatNumber(data.weekly.merchantAtRisk)}</span></div>
+            </div>
+            <div className="dashboard-columns">
+              <div><h4 className="panel-subtitle">أكثر متابعة هذا الأسبوع</h4>{data.weekly.contactedByWeek.length ? <div className="report-breakdown">{data.weekly.contactedByWeek.map((item) => <div key={item.name}><span>{item.name}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <p className="form-microcopy">ما فيش متابعات مغلقة هذا الأسبوع بعد.</p>}</div>
+              <div><h4 className="panel-subtitle">أكثر أسباب عدم الرضا</h4>{data.weekly.topReasons.length ? <div className="report-breakdown">{data.weekly.topReasons.map((item) => <div key={item.label}><span>{item.label}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <p className="form-microcopy">ما فيش أسباب مسجلة.</p>}</div>
+            </div>
+          </Panel>
+          <Panel title="أسباب إغلاق التذاكر" subtitle={`مُحددة من ${formatNumber(data.closureCoverage.withReason)} من ${formatNumber(data.closureCoverage.closed)} تذكرة مغلقة`}>
+            {data.closureBreakdown.length ? <div className="report-breakdown">{data.closureBreakdown.map((item) => <div key={item.label}><span>{item.label}</span><strong>{formatNumber(item.count)}</strong></div>)}</div> : <EmptyState icon={<Check size={22} />} title="لا توجد تذاكر مغلقة" description="يظهر السبب بعد إغلاق أول تذكرة." />}
+          </Panel>
         </>
       )}
       {data && <Panel title="المتاجر المتكررة خلال 30 يوماً" subtitle="يعتمد على العمود I عندما يكون متاحاً، وإلا على تواريخ المصدر.">
@@ -993,7 +1020,7 @@ function alertLabel(value: string) {
     new_review: 'تقييم سلبي جديد', call_due: 'موعد اتصال مستحق', repeat_store_issue: 'تكرار تقييمات لمتجر',
     merchant_at_risk: 'التاجر يفكر في إيقاف التعامل', sync_failed: 'فشل في المزامنة',
     write_conflict: 'تعارض في بيانات المتابعة', followup_overdue: 'تجاوز مهلة 24 ساعة', write_pending: 'تحديث بانتظار الإرسال',
-    call_exhausted: 'استنفاد المحاولات الثلاث', callback_due: 'موعد إعادة الاتصال', assignment: 'إسناد تذكرة', manual: 'رسالة من الإدارة', call_update: 'تحديث اتصال', daily_digest: 'ملخص اليوم', login_alert: 'دخول جديد', note_added: 'ملاحظة داخلية', priority_changed: 'تغيير أولوية',
+    call_exhausted: 'استنفاد المحاولات الثلاث', callback_due: 'موعد إعادة الاتصال', assignment: 'إسناد تذكرة', manual: 'رسالة من الإدارة', call_update: 'تحديث اتصال', daily_digest: 'ملخص اليوم', daily_brief: 'مهامك لليوم', weekly_report: 'التقرير الأسبوعي', login_alert: 'دخول جديد', note_added: 'ملاحظة داخلية', priority_changed: 'تغيير أولوية',
   };
   return labels[value] || 'تنبيه متابعة';
 }
