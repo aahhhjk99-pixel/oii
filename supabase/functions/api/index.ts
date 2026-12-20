@@ -1,19 +1,23 @@
 // Supabase Edge Function entrypoint for the Nawras API.
 // Mirrors server/app.ts (the Node server) so both deployments share one codebase.
 // Built from ../_shared by `node scripts/sync-edge.mjs`.
+import { Buffer as NodeBuffer } from 'node:buffer';
+// Express and other npm modules expect the Node Buffer global, which the Edge runtime does not define.
+(globalThis as Record<string, unknown>).Buffer ||= NodeBuffer;
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { PassThrough } from 'node:stream';
-import { RUNTIME_ENV } from './_shared/server/config.ts';
-import { createApiApp } from './_shared/server/app.ts';
-import { runNotificationArchive, runNotificationSweep } from './_shared/server/routes.ts';
+import type { RUNTIME_ENV as RuntimeEnvType } from './_shared/server/config.ts';
 
 const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') || 'https://oqveornzaibizvsxhkqb.supabase.co').replace(/\/$/, '');
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
 
+const RUNTIME_SECRET_NAMES = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_PUBLISHABLE_KEY', 'NAWRAS_BOOTSTRAP_TOKEN', 'GOOGLE_APPS_SCRIPT_URL', 'NAWRAS_CRON_SECRET'];
+(globalThis as Record<string, unknown>).__NAWRAS_RUNTIME_ENV = {};
+const runtimeEnv = (globalThis as Record<string, unknown>).__NAWRAS_RUNTIME_ENV as typeof RuntimeEnvType;
 /** Runtime secrets (Sheets HMAC, bootstrap token, ...) kept in a service-role-only table. */
 let secretsLoaded = 0;
-async function loadRuntimeSecrets() {
-  if (Date.now() - secretsLoaded < 5 * 60_000) return;
+async function loadRuntimeSecrets(force = false) {
+  if (!force && Date.now() - secretsLoaded < 5 * 60_000) return;
   secretsLoaded = Date.now();
   if (!SERVICE_KEY) return;
   try {
@@ -22,13 +26,32 @@ async function loadRuntimeSecrets() {
     });
     if (!response.ok) return;
     for (const row of await response.json() as Array<{ name: string; value: string }>) {
-      if (row?.name && typeof row.value === 'string') RUNTIME_ENV[row.name] = row.value;
+      if (row?.name && typeof row.value === 'string') runtimeEnv[row.name] = row.value;
+    }
+    for (const name of RUNTIME_SECRET_NAMES) {
+      const value = Deno.env.get(name);
+      if (value && !runtimeEnv[name]) runtimeEnv[name] = value;
     }
   } catch { /* keep previous values */ }
 }
 await loadRuntimeSecrets();
 
+// The app modules read config at import time, so they are imported only after secrets load.
+const { RUNTIME_ENV } = await import('./_shared/server/config.ts');
+for (const [name, value] of Object.entries(runtimeEnv)) RUNTIME_ENV[name] = value;
+const { createApiApp } = await import('./_shared/server/app.ts');
+const { readReviewsFromAppsScript, runNotificationArchive, runNotificationSweep, startReviewCacheWarmup } = await import('./_shared/server/routes.ts');
+
 const app = createApiApp();
+// Instance-local warm cache; the shared Postgres snapshot covers cold starts.
+startReviewCacheWarmup();
+
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
 
 const ALLOWED_ORIGINS = new Set([
   'https://aahhhjk99-pixel.github.io',
@@ -104,11 +127,14 @@ Deno.serve(async (req) => {
 
   // Scheduled job: automatic notifications + archive (replaces the Node setInterval loops).
   if (url.pathname.endsWith('/_cron')) {
-    if (req.method !== 'POST' || !SERVICE_KEY || req.headers.get('x-cron-secret') !== SERVICE_KEY) {
+    await loadRuntimeSecrets();
+    const cronSecret = RUNTIME_ENV.NAWRAS_CRON_SECRET || SERVICE_KEY;
+    if (req.method !== 'POST' || !safeEqual(req.headers.get('x-cron-secret') || '', cronSecret)) {
       return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { ...cors, 'Content-Type': 'application/json' } });
     }
-    await loadRuntimeSecrets();
     try {
+      // Refresh the shared Sheets snapshot so cold instances answer instantly.
+      await readReviewsFromAppsScript({ forceRefresh: true }).catch(() => undefined);
       const archived = await runNotificationArchive();
       await runNotificationSweep();
       return new Response(JSON.stringify({ ok: true, archived }), { headers: { ...cors, 'Content-Type': 'application/json' } });
@@ -125,7 +151,6 @@ Deno.serve(async (req) => {
   try {
     return await handleExpress(req, inner + url.search, cors);
   } catch (error) {
-    console.error('[edge] request failed', (error as Error)?.message);
     return new Response(JSON.stringify({ error: { code: 'edge_failure', message: 'تعذر تنفيذ الطلب حالياً.' } }), {
       status: 503, headers: { ...cors, 'Content-Type': 'application/json' },
     });

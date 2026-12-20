@@ -2,8 +2,14 @@
  * Values loaded at runtime (e.g. from Supabase secrets) take precedence over process env.
  * The Supabase Edge Function fills this before importing the application.
  */
-export const RUNTIME_ENV: Record<string, string> = {};
-const envValue = (name: string): string | undefined => RUNTIME_ENV[name] ?? process.env[name];
+// Filled before the app modules load (see supabase/functions/api/index.ts). A global is used so
+// bundlers that snapshot ES module exports still share the same object.
+const runtimeEnvStore = ((globalThis as Record<string, unknown>).__NAWRAS_RUNTIME_ENV ||= {}) as Record<string, string>;
+export const RUNTIME_ENV: Record<string, string> = runtimeEnvStore;
+export const envValue = (name: string): string | undefined => {
+  if (RUNTIME_ENV[name] !== undefined) return RUNTIME_ENV[name];
+  try { return typeof process !== 'undefined' && process.env ? process.env[name] : undefined; } catch { return undefined; }
+};
 
 export const SUPABASE_URL = envValue('SUPABASE_URL') || 'https://oqveornzaibizvsxhkqb.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = envValue('SUPABASE_PUBLISHABLE_KEY') || 'sb_publishable_UCf_KMT2oqO2_dqAwZKPPw_qXUCSsY2';

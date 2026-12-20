@@ -19,7 +19,7 @@ import { authOf, invalidateAllAuth, invalidateAuthUser, requireAuth, requireRole
 import { assertKnownPermissions, bumpAccessVersion, currentAccessVersion, permissionsForUser, rawAccessContext, requirePerm } from './permissions.ts';
 import { PERMISSIONS } from '../src/domain/permissions.ts';
 import {
-  appConfiguration, GOOGLE_APPS_SCRIPT_URL, GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
+  appConfiguration, envValue, GOOGLE_APPS_SCRIPT_URL, GOOGLE_SHEETS_BRIDGE_HMAC_SECRET,
   NAWRAS_BOOTSTRAP_TOKEN, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL,
 } from './config.ts';
 import { getAdminClient, getAuthClient, ServiceConfigurationError } from './db.ts';
@@ -103,6 +103,56 @@ const SHEETS_READ_CACHE_MS = 30_000;
 const SHEETS_STALE_SERVE_MS = 10 * 60_000;
 let reviewReadCache: { expiresAt: number; dataset: ReviewDataset } | null = null;
 let reviewReadInFlight: Promise<ReviewDataset> | null = null;
+let sharedSnapshotChecked = false;
+
+/**
+ * Serverless instances (Supabase Edge) start cold. A shared snapshot in Postgres lets a fresh
+ * instance answer instantly while it refreshes from Apps Script in the background.
+ */
+type MapDatasetField = 'followupDisplayValuesByTicket' | 'cellDisplayValuesByTicket' | 'cellEditValuesByTicket' | 'formulaColumnsByTicket';
+const MAP_DATASET_FIELDS: MapDatasetField[] = [
+  'followupDisplayValuesByTicket', 'cellDisplayValuesByTicket', 'cellEditValuesByTicket', 'formulaColumnsByTicket',
+];
+
+function serializeReviewDataset(dataset: ReviewDataset) {
+  const maps: Partial<Record<MapDatasetField, Array<[string, unknown]>>> = {};
+  for (const field of MAP_DATASET_FIELDS) maps[field] = [...dataset[field].entries()];
+  return { ...dataset, ...maps };
+}
+
+function reviveReviewDataset(stored: Record<string, unknown>): ReviewDataset | null {
+  if (!stored || !Array.isArray(stored.records) || !Array.isArray(stored.allRecords)) return null;
+  const dataset = { ...stored } as unknown as ReviewDataset;
+  for (const field of MAP_DATASET_FIELDS) {
+    const entries = stored[field];
+    if (!Array.isArray(entries)) return null;
+    (dataset as unknown as Record<MapDatasetField, Map<string, unknown>>)[field] = new Map(entries);
+  }
+  return dataset;
+}
+
+async function persistReviewSnapshot(dataset: ReviewDataset) {
+  if (!appConfiguration.supabaseConfigured) return;
+  try {
+    await getAdminClient().from('sheets_review_snapshot').upsert(
+      { snapshot_key: 'reviews', payload: serializeReviewDataset(dataset), fetched_at: new Date().toISOString() },
+      { onConflict: 'snapshot_key' },
+    );
+  } catch { /* the in-memory cache still works */ }
+}
+
+async function loadSharedReviewSnapshot() {
+  if (sharedSnapshotChecked || !appConfiguration.supabaseConfigured) return;
+  sharedSnapshotChecked = true;
+  try {
+    const { data } = await getAdminClient().from('sheets_review_snapshot')
+      .select('payload,fetched_at').eq('snapshot_key', 'reviews').limit(1).maybeSingle();
+    const fetchedAt = Date.parse(String(data?.fetched_at || ''));
+    if (!Number.isFinite(fetchedAt) || Date.now() - fetchedAt > SHEETS_STALE_SERVE_MS) return;
+    const dataset = reviveReviewDataset((data?.payload || {}) as Record<string, unknown>);
+    if (dataset && !reviewReadCache) reviewReadCache = { expiresAt: fetchedAt + SHEETS_READ_CACHE_MS, dataset };
+  } catch { /* fall back to a direct read */ }
+}
 
 function sendError(res: Response, status: number, code: string, message: string) {
   return res.status(status).json({ error: { code, message } });
@@ -164,10 +214,12 @@ async function fetchReviewDataset(): Promise<ReviewDataset> {
   });
   const dataset = parseReviewSheetPayload(payload);
   reviewReadCache = { expiresAt: Date.now() + SHEETS_READ_CACHE_MS, dataset };
+  void persistReviewSnapshot(dataset);
   return dataset;
 }
 
-async function readReviewsFromAppsScript(options: { forceRefresh?: boolean } = {}): Promise<ReviewDataset> {
+export async function readReviewsFromAppsScript(options: { forceRefresh?: boolean } = {}): Promise<ReviewDataset> {
+  if (!reviewReadCache && !options.forceRefresh) await loadSharedReviewSnapshot();
   const cache = reviewReadCache;
   const cacheAge = cache ? Date.now() - cache.expiresAt : Number.POSITIVE_INFINITY;
   if (!options.forceRefresh && cache && cacheAge <= 0) return cache.dataset;
@@ -2566,7 +2618,7 @@ apiRouter.get('/me/notification-prefs', requirePerm('page_preferences'), async (
       mutedTypes: (data?.muted_types as string[] | undefined) || [],
       telegramEnabled: data?.telegram_enabled ?? true,
       telegramLinked: Boolean(auth.profile.telegramChatId),
-      telegramConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+      telegramConfigured: Boolean((envValue('TELEGRAM_BOT_TOKEN') || '').trim()),
     });
   } catch {
     return sendError(res, 503, 'prefs_unavailable', 'تعذر تحميل تفضيلات الإشعارات.');
@@ -2637,7 +2689,7 @@ apiRouter.get('/quality', requirePerm('act_view_quality'), async (_req, res) => 
 
 apiRouter.post('/me/test-telegram', requirePerm('page_preferences'), async (req, res) => {
   const auth = authOf(req);
-  if (!(process.env.TELEGRAM_BOT_TOKEN || '').trim()) return sendError(res, 400, 'telegram_not_configured', 'تيليجرام غير مهيأ على الخادم بعد. أضف رمز البوت أولاً.');
+  if (!(envValue('TELEGRAM_BOT_TOKEN') || '').trim()) return sendError(res, 400, 'telegram_not_configured', 'تيليجرام غير مهيأ على الخادم بعد. أضف رمز البوت أولاً.');
   if (!auth.profile.telegramChatId) return sendError(res, 400, 'telegram_not_linked', 'لم يرتبط حسابك بتيليجرام بعد. اطلب من مدير النظام إضافة معرّف الدردشة.');
   const { sendTelegram } = await import('./telegram');
   const ok = await sendTelegram(auth.profile.telegramChatId, 'اختبار من منظومة النورس: وصلتك الإشعارات بنجاح.');
@@ -2891,7 +2943,7 @@ apiRouter.get('/users', requirePerm('act_manage_users'), async (req, res) => {
       userId: row.user_id, fullName: row.full_name, email: deletedMask.test(row.email) ? '' : row.email, role: row.role,
       isActive: row.is_active, mustChangePassword: row.must_change_password,
       createdAt: row.created_at, updatedAt: row.updated_at, telegramChatId: row.telegram_chat_id || null, deletedAt: row.deleted_at || null,
-    })), telegramConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()) });
+    })), telegramConfigured: Boolean((envValue('TELEGRAM_BOT_TOKEN') || '').trim()) });
   } catch {
     return sendError(res, 503, 'users_unavailable', 'قاعدة الحسابات غير متاحة.');
   }

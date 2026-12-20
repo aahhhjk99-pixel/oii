@@ -1,6 +1,6 @@
 /** Telegram delivery via Bot API (free). Token comes from the server environment only. */
-import { RUNTIME_ENV } from './config.ts';
-const envValue = (name: string): string | undefined => RUNTIME_ENV[name] ?? process.env[name];
+import { envValue } from './config.ts';
+
 export function telegramConfigured(): boolean {
   return Boolean((envValue('TELEGRAM_BOT_TOKEN') || '').trim());
 }
