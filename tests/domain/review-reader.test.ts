@@ -99,3 +99,20 @@ test('reads only rows closed on/after 2026-12-01 and reports how many older rows
   assert.equal(result.windowStart, '2026-12-01');
   assert.equal(result.cellDisplayValuesByTicket.has('1001'), false);
 });
+
+test('reads an optional merchant phone column added after U by header name, without touching A:U', () => {
+  const base = payload([row(
+    ['2026-12-16T10:00:00.000Z', 7, 23, 'متجر', 'توصيل', 'طلب', 'موظف', 1, 2, '2026-12-18T10:00:00.000Z'],
+    ['16/12/2026', '0007', '0023', 'متجر', 'توصيل', 'طلب', 'موظف', '1', '2', '18/12/2026'],
+  )]);
+  const withPhone = {
+    ...base,
+    values: base.values.map((line, index) => [...line, index === 0 ? 'هاتف المتجر' : index === 1 ? '0910000000' : '']),
+    displayValues: base.displayValues.map((line, index) => [...line, index === 0 ? 'هاتف المتجر' : index === 1 ? '0910000000' : '']),
+    formulaFlags: base.formulaFlags.map((line) => [...line, false]),
+  };
+  const result = parseReviewSheetPayload(withPhone, '2026-12-16T12:00:00.000Z');
+  assert.equal(result.records.length, 1);
+  assert.equal(result.storePhoneByTicket.get('0007'), '0910000000');
+  assert.equal(parseReviewSheetPayload(base, '2026-12-16T12:00:00.000Z').storePhoneByTicket.size, 0);
+});

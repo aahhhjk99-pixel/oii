@@ -74,6 +74,8 @@ export interface ReviewDataset {
   cellDisplayValuesByTicket: Map<string, Record<string, string>>;
   cellEditValuesByTicket: Map<string, Record<string, string | number | boolean | null>>;
   formulaColumnsByTicket: Map<string, string[]>;
+  /** Optional read-only merchant phone from an extra column whose header mentions «هاتف» / phone (not part of A:U). */
+  storePhoneByTicket: Map<string, string>;
 }
 
 export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: string | Date = new Date()): ReviewDataset {
@@ -85,15 +87,16 @@ export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: str
     || !Array.isArray(payload.formulaFlags)
     || payload.values.length !== payload.displayValues.length
     || payload.values.length !== payload.formulaFlags.length
-    || payload.values.some((row) => !Array.isArray(row) || row.length !== SHEET_COLUMN_COUNT)
-    || payload.displayValues.some((row) => !Array.isArray(row) || row.length !== SHEET_COLUMN_COUNT)
-    || payload.formulaFlags.some((row) => !Array.isArray(row) || row.length !== SHEET_COLUMN_COUNT
-      || row.some((flag) => typeof flag !== 'boolean'))) {
+    || !payloadHasUniformWidth(payload.values)
+    || !payloadHasUniformWidth(payload.displayValues)
+    || !payloadHasUniformWidth(payload.formulaFlags)
+    || payload.values[0].length < SHEET_COLUMN_COUNT
+    || payload.formulaFlags.some((row) => row.some((flag) => typeof flag !== 'boolean'))) {
     throw new ReviewSheetError('sheet_payload_invalid');
   }
 
   const actualHeaders = payload.displayValues[0]?.map((cell) => String(cell ?? '').trim()) ?? [];
-  if (actualHeaders.length !== EXPECTED_REVIEW_HEADERS.length
+  if (actualHeaders.length < EXPECTED_REVIEW_HEADERS.length
     || EXPECTED_REVIEW_HEADERS.some((header, index) => actualHeaders[index] !== header)) {
     throw new ReviewSheetError('sheet_layout_mismatch');
   }
@@ -135,6 +138,16 @@ export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: str
   }
 
   const rowsSeen = allRecords.length;
+  const phoneColumn = findPhoneColumn(actualHeaders);
+  const storePhoneByTicket = new Map<string, string>();
+  if (phoneColumn >= 0) {
+    payload.displayValues.slice(1).forEach((display) => {
+      const ticket = String(display[1] ?? '').trim();
+      const phone = String(display[phoneColumn] ?? '').trim();
+      if (ticket && phone) storePhoneByTicket.set(ticket, phone);
+    });
+  }
+
   return {
     records,
     allRecords,
@@ -151,7 +164,22 @@ export function parseReviewSheetPayload(payload: AppsScriptReadPayload, now: str
     cellDisplayValuesByTicket,
     cellEditValuesByTicket,
     formulaColumnsByTicket,
+    storePhoneByTicket,
   };
+}
+
+function payloadHasUniformWidth(rows: unknown[][]): boolean {
+  const width = rows[0]?.length ?? 0;
+  return rows.every((row) => Array.isArray(row) && row.length === width);
+}
+
+/** Index of the optional merchant-phone column: first extra column (after U) whose header mentions «هاتف» or phone. */
+function findPhoneColumn(headers: readonly string[]): number {
+  for (let index = SHEET_COLUMN_COUNT; index < headers.length; index += 1) {
+    const header = String(headers[index] || '').toLowerCase();
+    if (header.includes('هاتف') || header.includes('جوال') || header.includes('phone')) return index;
+  }
+  return -1;
 }
 
 function mapReviewRow(row: unknown[], display: string[], now: string | Date): Review {

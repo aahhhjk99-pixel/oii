@@ -817,6 +817,7 @@ apiRouter.get('/reviews/:ticketNumber', requirePerm('page_review_detail', 'page_
       .select('reason,note,closed_at').eq('ticket_number', review.ticketNumber).maybeSingle();
     return res.json({
       workStart,
+      storePhone: dataset.storePhoneByTicket.get(review.ticketNumber) || null,
       closureReason: closureRow ? { reason: closureRow.reason as string, note: (closureRow.note as string | null) ?? null, closedAt: closureRow.closed_at as string } : null,
       review,
       expectedValues: formValuesFromDisplay(displayValues),
@@ -1877,6 +1878,7 @@ async function buildCallQueueItemsUncached(): Promise<Array<Record<string, any>>
       const assignment = assignmentByTicket.get(review.ticketNumber);
       return {
         review,
+        storePhone: dataset.storePhoneByTicket.get(review.ticketNumber) || null,
         attemptsUsed: list.length,
         lastOutcome: last?.outcome || null,
         lastAttemptAt: last?.attempted_at || null,

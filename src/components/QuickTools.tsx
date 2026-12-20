@@ -6,13 +6,13 @@ function normalizePhone(value: string) {
   return value.replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
 }
 
-/** Quick `tel:` dialer. The number is remembered on this device per ticket only (never sent to the server or Sheet). */
-export function QuickCall({ ticketNumber, label = 'اتصال سريع' }: { ticketNumber: string; label?: string }) {
+/** Quick `tel:` dialer. Prefills the merchant phone from the sheet's «هاتف» column when present; a device-only override can still be saved locally (never written to the Sheet). */
+export function QuickCall({ ticketNumber, phone, label = 'اتصال سريع' }: { ticketNumber: string; phone?: string | null; label?: string }) {
   const showCall = useCan('widget_quick_call');
   const showWhatsapp = useCan('widget_whatsapp');
   const key = `nawras:phone:${ticketNumber}`;
   const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(() => { try { return localStorage.getItem(key) || ''; } catch { return ''; } });
+  const [value, setValue] = useState(() => { try { return localStorage.getItem(key) || phone || ''; } catch { return phone || ''; } });
   const clean = normalizePhone(value);
   const save = () => { try { if (clean) localStorage.setItem(key, clean); else localStorage.removeItem(key); } catch { /* ignore */ } setEditing(false); };
 

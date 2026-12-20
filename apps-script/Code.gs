@@ -1,6 +1,7 @@
 const SPREADSHEET_ID = '1bxM1mvxoSVPnGprzkQt4nQKJyG9IGg2sHvLzQ0wiEJQ';
 const REVIEW_TAB_NAME = 'التقييمات السيئة';
 const REVIEW_COLUMN_COUNT = 21; // A:U only
+const MAX_READ_COLUMNS = 60; // extra read-only columns after U (matched by header name)
 const SCRIPT_SECRET_PROPERTY = 'NAWRAS_BRIDGE_HMAC_SECRET';
 const WRITE_ENABLED_PROPERTY = 'NAWRAS_SHEETS_WRITE_ENABLED';
 const CLOCK_SKEW_MS = 120000;
@@ -48,11 +49,13 @@ function doGet(e) {
     if (!sheet) return json_({ ok: false, error: { code: 'source_not_found' } });
 
     const lastRow = Math.max(sheet.getLastRow(), 1);
-    const header = sheet.getRange(1, 1, 1, REVIEW_COLUMN_COUNT);
+    // Read A:U plus any extra columns the owner adds (e.g. merchant phone); writes stay limited to A:U.
+    const readColumns = Math.min(Math.max(sheet.getLastColumn(), REVIEW_COLUMN_COUNT), MAX_READ_COLUMNS);
+    const header = sheet.getRange(1, 1, 1, readColumns);
     const headerFormulas = header.getFormulas();
     const firstDataRow = findWindowStartRow_(sheet, lastRow);
     const dataCount = Math.max(lastRow - firstDataRow + 1, 0);
-    const range = dataCount > 0 ? sheet.getRange(firstDataRow, 1, dataCount, REVIEW_COLUMN_COUNT) : null;
+    const range = dataCount > 0 ? sheet.getRange(firstDataRow, 1, dataCount, readColumns) : null;
     const formulas = range ? range.getFormulas() : [];
     return json_({
       ok: true,

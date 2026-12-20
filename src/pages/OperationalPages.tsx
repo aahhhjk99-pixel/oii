@@ -424,7 +424,7 @@ function QueueCard({ item, token, canAssign, directory, onDone }: {
           )}
         </div>
         <MerchantWaitControl ticketNumber={review.ticketNumber} token={token} value={merchantWait} compact onChange={(next, message) => { setMerchantWait(next); onDone(message); }} />
-        <div className="queue-actions-row"><QuickCall ticketNumber={review.ticketNumber} /><CopyTicketButton ticketNumber={review.ticketNumber} /></div>
+        <div className="queue-actions-row"><QuickCall ticketNumber={review.ticketNumber} phone={item.storePhone} /><CopyTicketButton ticketNumber={review.ticketNumber} /></div>
         {exhausted ? (
           <span className="queue-note">استُخدمت المحاولات الثلاث — أغلِق المتابعة</span>
         ) : (

@@ -89,6 +89,7 @@ export interface DirectoryUser {
 
 export interface CallQueueItem {
   review: Review;
+  storePhone?: string | null;
   attemptsUsed: number;
   lastOutcome: string | null;
   lastAttemptAt: string | null;

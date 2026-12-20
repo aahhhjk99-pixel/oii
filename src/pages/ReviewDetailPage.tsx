@@ -20,6 +20,7 @@ interface WorkStart { startedAt: string; source: string; name: string; mine: boo
 interface ReviewDetailResponse {
   review: Review;
   closureReason?: { reason: string; note: string | null; closedAt: string } | null;
+  storePhone?: string | null;
   expectedValues: Record<keyof FollowupForm, string | null>;
   cellValues: Record<string, string>;
   cellEditValues: Record<string, string | number | boolean | null>;
@@ -445,7 +446,7 @@ export function ReviewDetailPage() {
         description={review.ticketSubject || review.category || 'متابعة تقييم سلبي'}
         action={<div className="filter-chips">
           <PrioritySelect value={detail.priority} suggested={detail.suggestedPriority} disabled={busy || profile?.role === 'viewer'} onChange={(value) => void savePriority(value)} />
-          {['system_admin', 'company_manager', 'quality_manager', 'review_agent'].includes(profile?.role || '') && <QuickCall ticketNumber={review.ticketNumber} />}
+          {['system_admin', 'company_manager', 'quality_manager', 'review_agent'].includes(profile?.role || '') && <QuickCall ticketNumber={review.ticketNumber} phone={detail.storePhone} />}
           {canCalls && <MerchantWaitControl ticketNumber={review.ticketNumber} token={session?.access_token} value={detail.merchantWait || null} onChange={(next, message) => { setDetail((current) => current ? { ...current, merchantWait: next } : current); setSuccess(message); }} />}
           {detail.workStart ? (
             <span className="work-start-chip" title={formatArabicDate(detail.workStart.startedAt, true)}>
@@ -460,7 +461,7 @@ export function ReviewDetailPage() {
           <StatusBadge value={review.operationalStatus || review.followupStatus || 'جديد'} />
         </div>}
       />
-      <MessageTemplates store={review.store || 'المتجر'} ticketNumber={review.ticketNumber} reason={form.dissatisfactionReason || review.dissatisfactionReason} />
+      <MessageTemplates store={review.store || 'المتجر'} ticketNumber={review.ticketNumber} phone={detail.storePhone} reason={form.dissatisfactionReason || review.dissatisfactionReason} />
       {detail.duplicateTicket && <Notice title="التذكرة مكررة في المصدر" tone="danger">القراءة متاحة للمراجعة فقط؛ لن يُسمح بالتحديث أو الكتابة لهذه التذكرة.</Notice>}
       {error && <Notice title="تعذر إكمال الإجراء" tone="danger">{error.message}</Notice>}
       {success && <Notice title="تم تسجيل الإجراء" tone="success">{success}</Notice>}
